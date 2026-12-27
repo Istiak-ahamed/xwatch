@@ -70,3 +70,53 @@ test("W11F-9: past the file cap, a local of a library type (StreamWriter, SqlCom
   const proj: F = { path: "Zz/StreamWriter.cs", text: `namespace App;\npublic class StreamWriter\n{\n    public string WriteLine(string x) { return ""; }\n}\n` };
   assert.ok(listed(at(mapFiles([csproj, ...filler, body(`StreamWriter w = null;`, "w.WriteLine(h)"), proj]))));
 });
+
+/* ---- W11F-B (review PR44 MEDIUM, fail-open): a framework basename + a visible namespace is not proof while the table is partial ---- */
+const usingsB = "using System.IO;\nusing System.Data.SqlClient;\n";
+const bodyB = (decl: string, call: string, usings = usingsB) => ctl(`    public void M() { ${decl} }\n`, call, usings);
+const projSW = (path = "Zz/Helpers.cs"): F => ({ path, text: `namespace App;\npublic class StreamWriter\n{\n    public string WriteLine(string x) { return ""; }\n}\n` });
+test("W11F-B: `class StreamWriter` declared in an unread file not named StreamWriter.cs: the call is listed; twin quiet", () => {
+  assert.ok(listed(at(mapFiles([csproj, ...filler, bodyB(`StreamWriter w = null;`, "w.WriteLine(h)"), projSW()]))));
+  // (a `var w = new T(...)` local is not typed by the reader at all, project type or not: a separate gap, not this fix)
+  // any CS_FRAMEWORK name, not only the W11F ones: a project `class Process` in an unread file
+  const projProc: F = { path: "Zz/Run.cs", text: `namespace App;\npublic static class Process\n{\n    public static string Go(string x) { return ""; }\n}\n` };
+  assert.ok(listed(at(mapFiles([csproj, ...filler, bodyB("", "Process.Go(h)"), projProc]))));
+  assert.deepEqual(at(mapFiles([csproj, ...filler, bodyB(`StreamWriter w = null;`, `w.WriteLine("x")`), projSW()])), QUIET);
+  // a declaration split over a line break, a record / struct / interface form
+  for (const decl of ["public class\nStreamWriter { }", "public record struct StreamWriter(int A);", "public interface StreamWriter { }"]) {
+    assert.ok(listed(at(mapFiles([csproj, ...filler, bodyB(`StreamWriter w = null;`, "w.WriteLine(h)"), { path: "Zz/H.cs", text: `namespace App;\n${decl}\n` }]))), decl);
+  }
+});
+
+test("W11F-B: the W11F-9 noise case stays quiet when no unread file declares the name", () => {
+  const other: F = { path: "Zz/Helpers.cs", text: `namespace App;\npublic class Helpers { public void StreamWriterLike() { } }\n` };
+  for (const [decl, call] of [[`var w = new StreamWriter("a.txt");`, "w.WriteLine(h)"], [`SqlCommand cmd = null;`, "cmd.Prepare(h)"]]) {
+    assert.deepEqual(at(mapFiles([csproj, ...filler, bodyB(decl, call), other])), QUIET, decl);
+  }
+});
+
+test("W11F-B: `using StreamWriter = <not System.IO.StreamWriter>;` is unresolved (partial and whole table); the framework target stays quiet", () => {
+  for (const alias of ["using StreamWriter = App.MyWriter;\n", "using StreamWriter = Acme.IO.StreamWriter;\n", "global using StreamWriter = App.MyWriter;\n"]) {
+    assert.ok(listed(at(mapFiles([csproj, ...filler, bodyB(`StreamWriter w = null;`, "w.WriteLine(h)", usingsB + alias)]))), `partial ${alias}`);
+    assert.ok(listed(at(mapFiles([csproj, bodyB(`StreamWriter w = null;`, "w.WriteLine(h)", usingsB + alias)]))), `whole ${alias}`);
+    assert.deepEqual(at(mapFiles([csproj, bodyB(`StreamWriter w = null;`, `w.WriteLine("x")`, usingsB + alias)])), QUIET, `twin ${alias}`);
+  }
+  // a qualifier re-pointed by an alias, whole table
+  assert.ok(listed(at(mapFiles([csproj, bodyB("", "Path.Combine(h)", usingsB + "using Path = App.Paths;\n")]))));
+  for (const alias of ["using StreamWriter = System.IO.StreamWriter;\n", "using StreamWriter = global::System.IO.StreamWriter;\n"]) {
+    assert.deepEqual(at(mapFiles([csproj, ...filler, bodyB(`StreamWriter w = null;`, "w.WriteLine(h)", usingsB + alias)])), QUIET, alias);
+  }
+});
+
+test("W11F-B: an unread .cs file that cannot be scanned (skipped, truncated listing, over the scan budget) keeps a W11F library type listed", async () => {
+  const { MAX_CS_DECL_FILES } = await import("../src/mapper/xfile.ts");
+  const call = bodyB(`StreamWriter w = null;`, "w.WriteLine(h)");
+  assert.ok(listed(at(mapFiles([csproj, ...filler, call], [{ path: "Zz/Gen.cs", reason: "file_too_large" }]))));
+  assert.ok(listed(at(mapFiles([csproj, ...filler, call], [], true))));
+  const many = Array.from({ length: MAX_CS_DECL_FILES + 300 }, (_, i): F => ({ path: `D/G${String(i).padStart(5, "0")}.cs`, text: `namespace App;\npublic class G${i} { }\n` }));
+  assert.ok(listed(at(mapFiles([csproj, ...many, call]))));
+  // twin: the same many-file repo under the scan budget is quiet (the budget, not the file count past the cap, lists it)
+  assert.deepEqual(at(mapFiles([csproj, ...many.slice(0, MAX_CS_DECL_FILES), call])), QUIET);
+  // twin: the same input with a literal argument
+  assert.deepEqual(at(mapFiles([csproj, ...filler, bodyB(`StreamWriter w = null;`, `w.WriteLine("x")`)], [{ path: "Zz/Gen.cs", reason: "file_too_large" }])), QUIET);
+});
