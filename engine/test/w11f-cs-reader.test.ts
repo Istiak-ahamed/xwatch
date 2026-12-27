@@ -120,3 +120,24 @@ test("W11F-B: an unread .cs file that cannot be scanned (skipped, truncated list
   // twin: the same input with a literal argument
   assert.deepEqual(at(mapFiles([csproj, ...filler, bodyB(`StreamWriter w = null;`, `w.WriteLine("x")`)], [{ path: "Zz/Gen.cs", reason: "file_too_large" }])), QUIET);
 });
+
+test("W11F-B: a project-wide alias (`global using` in another file, read or unread; csproj `<Using Alias>`) re-points a framework name: listed", () => {
+  const call = bodyB(`StreamWriter w = null;`, "w.WriteLine(h)"), twin = bodyB(`StreamWriter w = null;`, `w.WriteLine("x")`);
+  const gu = (path: string, target = "App.MyWriter"): F => ({ path, text: `global using StreamWriter = ${target};\n` });
+  // read file, whole table (sorts first, so also read past the cap)
+  assert.ok(listed(at(mapFiles([csproj, gu("A/GlobalUsings.cs"), call]))));
+  assert.ok(listed(at(mapFiles([csproj, gu("A/GlobalUsings.cs"), ...filler, call]))));
+  // unread file past the cap
+  assert.ok(listed(at(mapFiles([csproj, ...filler, call, gu("Zz/GlobalUsings.cs")]))));
+  // csproj alias, both attribute orders
+  for (const u of [`<Using Include="App.MyWriter" Alias="StreamWriter" />`, `<Using Alias="StreamWriter" Include="App.MyWriter" />`]) {
+    const pj: F = { path: "App.csproj", text: `<Project Sdk="Microsoft.NET.Sdk.Web"><ItemGroup>${u}</ItemGroup></Project>` };
+    assert.ok(listed(at(mapFiles([pj, call]))), u);
+    assert.deepEqual(at(mapFiles([pj, twin])), QUIET, `twin ${u}`);
+  }
+  // twins: a literal argument; an alias to the framework type itself
+  assert.deepEqual(at(mapFiles([csproj, gu("A/GlobalUsings.cs"), twin])), QUIET);
+  assert.deepEqual(at(mapFiles([csproj, gu("A/GlobalUsings.cs", "System.IO.StreamWriter"), call])), QUIET);
+  const pjFw: F = { path: "App.csproj", text: `<Project Sdk="Microsoft.NET.Sdk.Web"><ItemGroup><Using Include="System.IO.StreamWriter" Alias="StreamWriter" /></ItemGroup></Project>` };
+  assert.deepEqual(at(mapFiles([pjFw, call])), QUIET);
+});

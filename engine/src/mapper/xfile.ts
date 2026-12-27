@@ -536,6 +536,9 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
   /** XW39B (review XW39 10): `global using` namespaces per project (the nearest .csproj's path; "" = no project), read
    *  from the comment- and string-masked text of each .cs file the table read */
   const csGlobalUsings = new Map<string, Set<string>>();
+  /** W11F-B: per project (as csGlobalUsings; "\0any" = an ambiguous project, applied everywhere), the CS_FRAMEWORK names a
+   *  `global using <Name> = <Target>;` of a read file or a csproj `<Using Include="T" Alias="Name">` re-points elsewhere */
+  const csGlobalAliasAway = new Map<string, string[]>();
   /** XW39B (review XW39 10): the nearest ancestor .csproj of a folder: its path, "" when there is none, null when the
    *  nearest folder holding one holds two or more (ambiguous: no project usings at all) */
   const csProjOfDir = new Map<string, string | null>();
@@ -567,6 +570,9 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
         csRead.add(p);
         if (/global[ \t]+using/.test(t)) {
           const proj = csProjectOf(p);
+          // W11F-B: a `global using <FwName> = <elsewhere>;` re-points the name in every file of its project (an ambiguous
+          // project: in every file, fail closed)
+          for (const n of csAliasedAway(prepareCs(t).masked, true)) push(csGlobalAliasAway, proj ?? "\0any", n);
           if (proj !== null) {
             let g = csGlobalUsings.get(proj);
             if (!g) csGlobalUsings.set(proj, (g = new Set()));
@@ -618,8 +624,10 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
     for (const p of paths) {
       if (!p.endsWith(".cs") || csRead.has(p)) continue;
       const t = textOf(p);
-      if (t === undefined || ++files > MAX_CS_DECL_FILES || (bytes += t.length) > MAX_CS_DECL_BYTES) { d.blind = true; break; }
-      for (const m of t.matchAll(/(?<![\w$.@])(?:class|struct|record|interface|enum)(?=\s+@?([A-Za-z_]\w*))/g)) if (CS_FRAMEWORK.has(m[1])) d.names.add(m[1]);
+      if (t === undefined) { d.blind = true; continue; }
+      if (++files > MAX_CS_DECL_FILES || (bytes += t.length) > MAX_CS_DECL_BYTES) { d.blind = true; break; }
+      // a declaration, or a `global using <Name> =` alias (re-points the name project-wide: counted alike, fail closed)
+      for (const m of t.matchAll(/(?<![\w$.@])(?:class|struct|record|interface|enum|global\s+using)(?=\s+@?([A-Za-z_]\w*)(\s*=)?)/g)) if (CS_FRAMEWORK.has(m[1]) && (!m[0].startsWith("global") || m[2])) d.names.add(m[1]);
     }
     return d;
   };
@@ -647,6 +655,11 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
       if (/Sdk="Microsoft\.NET\.Sdk\.Worker"/.test(t)) for (const n of CS_IMPLICIT_WEB.slice(5)) u.add(n);
     }
     for (const x of [props, t]) for (const m of x.matchAll(/<Using[ \t\r\n]+(Include|Remove)="([A-Za-z_][\w.]*)"/g)) { if (m[1] === "Include") u.add(m[2]); else u.delete(m[2]); }
+    // W11F-B: `<Using Include="App.MyWriter" Alias="StreamWriter" />` (either attribute order) re-points a framework name
+    for (const x of [props, t]) for (const m of x.matchAll(/<Using\b[^<>]*>/g)) {
+      const al = /\bAlias[ \t\r\n]*=[ \t\r\n]*"([^"]*)"/.exec(m[0])?.[1]?.trim(), inc = /\bInclude[ \t\r\n]*=[ \t\r\n]*"([^"]*)"/.exec(m[0])?.[1]?.replace(/\s+/g, "").replace(/^global::/, "");
+      if (al && CS_FRAMEWORK.has(al) && !(CS_FW_NS.get(al) ?? []).some((ns) => inc === `${ns}.${al}`)) push(csGlobalAliasAway, proj, al);
+    }
     return u;
   };
   let csUnread: Set<string> | null = null;
@@ -656,9 +669,9 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
   type CsView = { usings: Set<string>; ctl: boolean; memo: Map<string, boolean>; aliasedAway: Set<string> };
   /** W11F-B: the CS_FRAMEWORK names a file re-points with `using <Name> = <Target>;` to anything but `<ns>.<Name>` of one of
    *  the name's framework namespaces: the name is then not the framework's (unresolved) */
-  const csAliasedAway = (masked: string): Set<string> => {
+  const csAliasedAway = (masked: string, globalOnly = false): Set<string> => {
     const out = new Set<string>();
-    for (const m of masked.matchAll(/(?<=^|[;{}])[ \t\r\n]*(?:global[ \t\r\n]+)?using[ \t\r\n]+([A-Za-z_]\w*)[ \t\r\n]*=[ \t\r\n]*([^;{}]{1,400});/g)) {
+    for (const m of masked.matchAll(globalOnly ? /(?<=^|[;{}])[ \t\r\n]*global[ \t\r\n]+using[ \t\r\n]+([A-Za-z_]\w*)[ \t\r\n]*=[ \t\r\n]*([^;{}]{1,400});/g : /(?<=^|[;{}])[ \t\r\n]*(?:global[ \t\r\n]+)?using[ \t\r\n]+([A-Za-z_]\w*)[ \t\r\n]*=[ \t\r\n]*([^;{}]{1,400});/g)) {
       if (!CS_FRAMEWORK.has(m[1])) continue;
       const target = m[2].replace(/\s+/g, "").replace(/^global::/, "");
       if (!(CS_FW_NS.get(m[1]) ?? []).some((ns) => target === `${ns}.${m[1]}`)) out.add(m[1]);
@@ -672,7 +685,9 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
       for (const n of csGlobalUsings.get(proj) ?? []) usings.add(n);
     }
     const ctl = usings.has("Microsoft.AspNetCore.Mvc") && csHeritages(masked).some((h) => h.replace(/<[^<>]*>/g, "").split(",").some((b) => /(?:^|[\s.])(?:ControllerBase|Controller)\s*$/.test(b)));
-    return { usings, ctl, memo: new Map(), aliasedAway: csAliasedAway(masked) };
+    const aliasedAway = csAliasedAway(masked);
+    for (const k of proj === null ? ["\0any"] : [proj, "\0any"]) for (const n of csGlobalAliasAway.get(k) ?? []) aliasedAway.add(n);
+    return { usings, ctl, memo: new Map(), aliasedAway };
   };
   /** a CS_FRAMEWORK name `t` is the framework's in this file (see CS_FW_NS); `qualifier`: it stands before `.Method(` */
   const csFramework = (t: string, view: CsView, qualifier: boolean): boolean => {
