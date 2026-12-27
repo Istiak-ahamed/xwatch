@@ -29,9 +29,6 @@ import { prepareCs } from "./lang/dotnet/source.ts";
 
 /** foreign files one scan may prepare for cross-file following, and their total size: past either, listed. */
 export const MAX_XFILES = 256, MAX_XBYTES = 16 * 1024 * 1024;
-/** W11F-B (review PR44 MEDIUM): the declaration scan of the .cs files the C# type table did not read (past MAX_XFILES or the
- *  work budget): its own file and byte caps, apart from the work budget (which may be what ran out) */
-export const MAX_CS_DECL_FILES = 4096, MAX_CS_DECL_BYTES = 32 * 1024 * 1024;
 /** XW33C item 4: the linker's own work budget: each file's declared-name pass costs its length, each file or target a
  *  lookup visits costs 1. Once spent, a lookup is "over_budget" (listed when the call carries input). */
 export const MAX_XWORK = MAX_XBYTES + 4 * 1024 * 1024;
@@ -536,9 +533,6 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
   /** XW39B (review XW39 10): `global using` namespaces per project (the nearest .csproj's path; "" = no project), read
    *  from the comment- and string-masked text of each .cs file the table read */
   const csGlobalUsings = new Map<string, Set<string>>();
-  /** W11F-B: per project (as csGlobalUsings; "\0any" = an ambiguous project, applied everywhere), the CS_FRAMEWORK names a
-   *  `global using <Name> = <Target>;` of a read file or a csproj `<Using Include="T" Alias="Name">` re-points elsewhere */
-  const csGlobalAliasAway = new Map<string, string[]>();
   /** XW39B (review XW39 10): the nearest ancestor .csproj of a folder: its path, "" when there is none, null when the
    *  nearest folder holding one holds two or more (ambiguous: no project usings at all) */
   const csProjOfDir = new Map<string, string | null>();
@@ -570,9 +564,6 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
         csRead.add(p);
         if (/global[ \t]+using/.test(t)) {
           const proj = csProjectOf(p);
-          // W11F-B: a `global using <FwName> = <elsewhere>;` re-points the name in every file of its project (an ambiguous
-          // project: in every file, fail closed)
-          for (const n of csAliasedAway(prepareCs(t).masked, true)) push(csGlobalAliasAway, proj ?? "\0any", n);
           if (proj !== null) {
             let g = csGlobalUsings.get(proj);
             if (!g) csGlobalUsings.set(proj, (g = new Set()));
@@ -586,7 +577,7 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
     return csTypes.get(name);
   };
   /** framework / BCL types a C# file names without declaring them (never taken for a project type the table missed) */
-  const CS_FRAMEWORK = new Set("Console Math Convert String Int16 Int32 Int64 UInt32 UInt64 Byte Char Boolean Decimal Double Single Object Guid DateTime DateTimeOffset DateOnly TimeOnly TimeSpan Path File Directory FileInfo DirectoryInfo Process ProcessStartInfo Task ValueTask Enumerable Queryable Encoding Regex Environment JsonSerializer JsonConvert JsonDocument Uri HttpUtility WebUtility Activator Array Enum Buffer BitConverter Debug Trace Thread Interlocked Results TypedResults StatusCodes Request Response HttpContext User Url ModelState Assembly Type Nullable Random Stream StringBuilder Marshal Lazy Tuple ValueTuple KeyValuePair List Dictionary HashSet Queue Stack ImmutableArray StreamWriter StreamReader TextWriter TextReader StringWriter StringReader MemoryStream FileStream BinaryReader BinaryWriter SqlCommand SqlConnection SqlDataReader SqlParameter DbCommand DbConnection TcpClient WebClient Ensure Assert ArgumentNullException ArgumentException ArgumentOutOfRangeException ObjectDisposedException InvalidOperationException Base64Url SHA256 SHA1 MD5 HMACSHA256 RandomNumberGenerator Aes RSA CultureInfo StringComparer Comparer EqualityComparer Expression Parallel Monitor Volatile GC Unsafe MemoryMarshal Span ReadOnlySpan Memory HttpClient Logger LoggerFactory Options Configuration Services Ok BadRequest NotFound Content Json View Redirect ILogger IConfiguration IOptions IOptionsSnapshot IOptionsMonitor IHttpClientFactory IMemoryCache IDistributedCache IHostEnvironment IWebHostEnvironment IServiceProvider IServiceScopeFactory IHttpContextAccessor IMediator IMapper DbContext DbSet UserManager SignInManager RoleManager CancellationToken IFormFile IFormCollection ClaimsPrincipal Exception IEnumerable IList ICollection IDictionary IReadOnlyList IQueryable IActionResult ActionResult".split(" "));
+  const CS_FRAMEWORK = new Set("Console Math Convert String Int16 Int32 Int64 UInt32 UInt64 Byte Char Boolean Decimal Double Single Object Guid DateTime DateTimeOffset DateOnly TimeOnly TimeSpan Path File Directory FileInfo DirectoryInfo Process ProcessStartInfo Task ValueTask Enumerable Queryable Encoding Regex Environment JsonSerializer JsonConvert JsonDocument Uri HttpUtility WebUtility Activator Array Enum Buffer BitConverter Debug Trace Thread Interlocked Results TypedResults StatusCodes Request Response HttpContext User Url ModelState Assembly Type Nullable Random Stream StringBuilder Marshal Lazy Tuple ValueTuple KeyValuePair List Dictionary HashSet Queue Stack ImmutableArray Ensure Assert ArgumentNullException ArgumentException ArgumentOutOfRangeException ObjectDisposedException InvalidOperationException Base64Url SHA256 SHA1 MD5 HMACSHA256 RandomNumberGenerator Aes RSA CultureInfo StringComparer Comparer EqualityComparer Expression Parallel Monitor Volatile GC Unsafe MemoryMarshal Span ReadOnlySpan Memory HttpClient Logger LoggerFactory Options Configuration Services Ok BadRequest NotFound Content Json View Redirect ILogger IConfiguration IOptions IOptionsSnapshot IOptionsMonitor IHttpClientFactory IMemoryCache IDistributedCache IHostEnvironment IWebHostEnvironment IServiceProvider IServiceScopeFactory IHttpContextAccessor IMediator IMapper DbContext DbSet UserManager SignInManager RoleManager CancellationToken IFormFile IFormCollection ClaimsPrincipal Exception IEnumerable IList ICollection IDictionary IReadOnlyList IQueryable IActionResult ActionResult".split(" "));
   /** XW39 (0.2.10 item 2, review XW37 12): the namespace(s) of each CS_FRAMEWORK type. While the type table is partial, a
    *  framework-named type counts as the framework's only when the file can see that namespace (a `using`, a `global using`
    *  in a file the table read, a csproj `<Using Include>`, or the SDK's implicit usings when `<ImplicitUsings>` is on)
@@ -594,7 +585,7 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
    *  that are controller / builder MEMBERS (`Request.Query`, `Ok(...)`) need no using as a qualifier. */
   const CS_FW_NS = new Map<string, string[]>();
   for (const part of ("System:Console Math Convert String Int16 Int32 Int64 UInt32 UInt64 Byte Char Boolean Decimal Double Single Object Guid DateTime DateTimeOffset DateOnly TimeOnly TimeSpan Activator Array Enum Buffer BitConverter Nullable Random Lazy Tuple ValueTuple Uri Environment Type GC Span ReadOnlySpan Memory Exception ArgumentNullException ArgumentException ArgumentOutOfRangeException ObjectDisposedException InvalidOperationException StringComparer IServiceProvider" +
-    "|System.IO:Path File Directory FileInfo DirectoryInfo Stream StreamWriter StreamReader TextWriter TextReader StringWriter StringReader MemoryStream FileStream BinaryReader BinaryWriter|System.Data.SqlClient:SqlCommand SqlConnection SqlDataReader SqlParameter|Microsoft.Data.SqlClient:SqlCommand SqlConnection SqlDataReader SqlParameter|System.Data.Common:DbCommand DbConnection|System.Net.Sockets:TcpClient|System.Net:WebClient|System.Diagnostics:Process ProcessStartInfo Debug Trace|System.Threading.Tasks:Task ValueTask Parallel" +
+    "|System.IO:Path File Directory FileInfo DirectoryInfo Stream|System.Diagnostics:Process ProcessStartInfo Debug Trace|System.Threading.Tasks:Task ValueTask Parallel" +
     "|System.Threading:Thread Interlocked Monitor Volatile CancellationToken|System.Linq:Enumerable Queryable IQueryable|System.Linq.Expressions:Expression|System.Text:Encoding StringBuilder" +
     "|System.Text.RegularExpressions:Regex|System.Text.Json:JsonSerializer JsonDocument|Newtonsoft.Json:JsonConvert|System.Web:HttpUtility|System.Net:WebUtility|System.Reflection:Assembly" +
     "|System.Runtime.InteropServices:Marshal MemoryMarshal|System.Runtime.CompilerServices:Unsafe|System.Buffers.Text:Base64Url" +
@@ -609,28 +600,6 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
     const [ns, names] = part.split(":");
     for (const n of names.split(" ")) { const l = CS_FW_NS.get(n); if (l) l.push(ns); else CS_FW_NS.set(n, [ns]); }
   }
-  /** W11F-B (review PR44 MEDIUM): library types added in W11F (item 9). While the table is partial, a visible namespace is
-   *  not proof for these: they count as the framework's only when every unread .cs file was scanned and none declares the
-   *  name (a skipped / unreadable file, a truncated listing or a scan past its budget keeps them unresolved), and no
-   *  `using <Name> = ...;` alias points elsewhere */
-  const CS_STRICT = new Set("StreamWriter StreamReader TextWriter TextReader StringWriter StringReader MemoryStream FileStream BinaryReader BinaryWriter SqlCommand SqlConnection SqlDataReader SqlParameter DbCommand DbConnection TcpClient WebClient".split(" "));
-  /** W11F-B: CS_FRAMEWORK names declared (`class|struct|record|interface|enum <Name>`, raw text: a comment fails closed) in a
-   *  .cs file the table did not read; `blind`: some unread .cs file could not be scanned. Built once, on first need. */
-  let csDecl: { names: Set<string>; blind: boolean } | null = null;
-  const csUnreadDecl = () => {
-    if (csDecl) return csDecl;
-    const d = (csDecl = { names: new Set<string>(), blind: truncated || skippedPaths.some((p) => p.endsWith(".cs")) });
-    let files = 0, bytes = 0;
-    for (const p of paths) {
-      if (!p.endsWith(".cs") || csRead.has(p)) continue;
-      const t = textOf(p);
-      if (t === undefined) { d.blind = true; continue; }
-      if (++files > MAX_CS_DECL_FILES || (bytes += t.length) > MAX_CS_DECL_BYTES) { d.blind = true; break; }
-      // a declaration, or a `global using <Name> =` alias (re-points the name project-wide: counted alike, fail closed)
-      for (const m of t.matchAll(/(?<![\w$.@])(?:class|struct|record|interface|enum|global\s+using)(?=\s+@?([A-Za-z_]\w*)(\s*=)?)/g)) if (CS_FRAMEWORK.has(m[1]) && (!m[0].startsWith("global") || m[2])) d.names.add(m[1]);
-    }
-    return d;
-  };
   const CS_MEMBERS = new Set("Request Response User Url ModelState HttpContext Ok BadRequest NotFound Content Json View Redirect Services Configuration Ensure Assert Logger Options".split(" "));
   const CS_IMPLICIT = "System System.Collections.Generic System.IO System.Linq System.Net.Http System.Threading System.Threading.Tasks".split(" ");
   const CS_IMPLICIT_WEB = "System.Net.Http.Json Microsoft.AspNetCore.Builder Microsoft.AspNetCore.Hosting Microsoft.AspNetCore.Http Microsoft.AspNetCore.Routing Microsoft.Extensions.Configuration Microsoft.Extensions.DependencyInjection Microsoft.Extensions.Hosting Microsoft.Extensions.Logging".split(" ");
@@ -655,29 +624,13 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
       if (/Sdk="Microsoft\.NET\.Sdk\.Worker"/.test(t)) for (const n of CS_IMPLICIT_WEB.slice(5)) u.add(n);
     }
     for (const x of [props, t]) for (const m of x.matchAll(/<Using[ \t\r\n]+(Include|Remove)="([A-Za-z_][\w.]*)"/g)) { if (m[1] === "Include") u.add(m[2]); else u.delete(m[2]); }
-    // W11F-B: `<Using Include="App.MyWriter" Alias="StreamWriter" />` (either attribute order) re-points a framework name
-    for (const x of [props, t]) for (const m of x.matchAll(/<Using\b[^<>]*>/g)) {
-      const al = /\bAlias[ \t\r\n]*=[ \t\r\n]*"([^"]*)"/.exec(m[0])?.[1]?.trim(), inc = /\bInclude[ \t\r\n]*=[ \t\r\n]*"([^"]*)"/.exec(m[0])?.[1]?.replace(/\s+/g, "").replace(/^global::/, "");
-      if (al && CS_FRAMEWORK.has(al) && !(CS_FW_NS.get(al) ?? []).some((ns) => inc === `${ns}.${al}`)) push(csGlobalAliasAway, proj, al);
-    }
     return u;
   };
   let csUnread: Set<string> | null = null;
   /** XW39B (review XW39 8, 9, 10): what one C# file can see, built once per file: every namespace in view (its own
    *  usings, its project's usings and `global using`s; nothing more when its project is ambiguous), whether it derives
    *  from ControllerBase / Controller with the Mvc namespace in view (the only evidence for CS_MEMBERS), and a memo */
-  type CsView = { usings: Set<string>; ctl: boolean; memo: Map<string, boolean>; aliasedAway: Set<string> };
-  /** W11F-B: the CS_FRAMEWORK names a file re-points with `using <Name> = <Target>;` to anything but `<ns>.<Name>` of one of
-   *  the name's framework namespaces: the name is then not the framework's (unresolved) */
-  const csAliasedAway = (masked: string, globalOnly = false): Set<string> => {
-    const out = new Set<string>();
-    for (const m of masked.matchAll(globalOnly ? /(?<=^|[;{}])[ \t\r\n]*global[ \t\r\n]+using[ \t\r\n]+([A-Za-z_]\w*)[ \t\r\n]*=[ \t\r\n]*([^;{}]{1,400});/g : /(?<=^|[;{}])[ \t\r\n]*(?:global[ \t\r\n]+)?using[ \t\r\n]+([A-Za-z_]\w*)[ \t\r\n]*=[ \t\r\n]*([^;{}]{1,400});/g)) {
-      if (!CS_FRAMEWORK.has(m[1])) continue;
-      const target = m[2].replace(/\s+/g, "").replace(/^global::/, "");
-      if (!(CS_FW_NS.get(m[1]) ?? []).some((ns) => target === `${ns}.${m[1]}`)) out.add(m[1]);
-    }
-    return out;
-  };
+  type CsView = { usings: Set<string>; ctl: boolean; memo: Map<string, boolean> };
   const csView = (path: string, masked: string, fileUsings: Set<string>): CsView => {
     const usings = new Set(fileUsings), proj = csProjectOf(path);
     if (proj !== null) {
@@ -685,28 +638,19 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
       for (const n of csGlobalUsings.get(proj) ?? []) usings.add(n);
     }
     const ctl = usings.has("Microsoft.AspNetCore.Mvc") && csHeritages(masked).some((h) => h.replace(/<[^<>]*>/g, "").split(",").some((b) => /(?:^|[\s.])(?:ControllerBase|Controller)\s*$/.test(b)));
-    const aliasedAway = csAliasedAway(masked);
-    for (const k of proj === null ? ["\0any"] : [proj, "\0any"]) for (const n of csGlobalAliasAway.get(k) ?? []) aliasedAway.add(n);
-    return { usings, ctl, memo: new Map(), aliasedAway };
+    return { usings, ctl, memo: new Map() };
   };
   /** a CS_FRAMEWORK name `t` is the framework's in this file (see CS_FW_NS); `qualifier`: it stands before `.Method(` */
   const csFramework = (t: string, view: CsView, qualifier: boolean): boolean => {
     if (!CS_FRAMEWORK.has(t)) return false;
-    // W11F-B: a controller's inherited member (`Request.X(`) wins over any type of that name: no alias / declaration test
-    const member = qualifier && CS_MEMBERS.has(t) && view.ctl;
-    // W11F-B: `using StreamWriter = App.MyWriter;`: not the framework's type, whole table or not
-    if (!member && view.aliasedAway.has(t)) return false;
     if (!csPartial) return true;
     const key = qualifier ? `q:${t}` : t, hit = view.memo.get(key);
     if (hit !== undefined) return hit;
     // the basenames of the .cs files the table did not read (and the reader skipped), built once
     if (!csUnread) { csUnread = new Set(); for (const p of [...paths, ...skippedPaths]) if (p.endsWith(".cs") && !csRead.has(p)) csUnread.add(baseOf(p)); }
-    let v = !csUnread.has(`${t}.cs`) && (member
+    const v = !csUnread.has(`${t}.cs`) && ((qualifier && CS_MEMBERS.has(t) && view.ctl)
       // a `using static NS.T;` of this very type names its namespace too (recorded as `NS.T`)
       || (CS_FW_NS.get(t) ?? []).some((ns) => view.usings.has(ns) || view.usings.has(`${ns}.${t}`)));
-    // W11F-B (review PR44 MEDIUM): a project type of the same name declared in an unread .cs file is not the framework's
-    // (any CS_FRAMEWORK name); for CS_STRICT names an unread file that could not be scanned is no proof either
-    if (v && !member) { const d = csUnreadDecl(); if (d.names.has(t) || (d.blind && CS_STRICT.has(t))) v = false; }
     view.memo.set(key, v);
     return v;
   };
@@ -1018,8 +962,7 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
           const fs = csTypeFiles(t);
           if (fs) { for (const p of [...fs, ...(csImpl.get(t) ?? [])]) if (p !== path && !all.includes(p)) all.push(p); continue; }
           if (fw(t, false)) continue;
-          // W11F-B: a framework name a `using X = ...;` alias re-points is unresolved even with the whole table
-          if (csPartial || view?.aliasedAway.has(t)) unres = true;
+          if (csPartial) unres = true;
         }
         // XW39 (0.2.10 item 1): a type the partial table missed beside known project types: the call is listed
         // ("unresolved" on the receiver) AND the known types' files join the wildcard pool, so a method they define is
@@ -1043,10 +986,7 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
       }
       // XW37B (review item 3): the type table is partial: a PascalCase qualifier `Type.Method(` that is not in it, not a
       // type of this file, not a variable and not a framework type may be a project type the table missed: listed
-      // W11F-B: with the whole table, only a framework name re-pointed by a `using X = ...;` alias
-      const away = csPartial ? undefined : (view ??= csView(path, masked, fileUsings)).aliasedAway;
-      if (csPartial || away!.size) for (const m of masked.matchAll(/(?<![\w$.>:])([A-Z]\w*)[ \t]*\.[ \t]*[A-Za-z_]\w*[ \t]*\(/g)) {
-        if (away && !away.has(m[1])) continue;
+      if (csPartial) for (const m of masked.matchAll(/(?<![\w$.>:])([A-Z]\w*)[ \t]*\.[ \t]*[A-Za-z_]\w*[ \t]*\(/g)) {
         if (own.has(m[1]) || vars.has(m[1]) || L.ns.has(m[1]) || fw(m[1], true) || csTypeFiles(m[1])) continue;
         addNs(m[1], "unresolved");
       }
