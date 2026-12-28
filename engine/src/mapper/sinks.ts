@@ -14,7 +14,8 @@ import { preparePy } from "./lang/python/source.ts";
 import { prepareJvm } from "./lang/jvm/source.ts";
 import { prepareCs } from "./lang/dotnet/source.ts";
 import { preparePhp } from "./lang/php/source.ts";
-import { definedNames, isSafeBuiltin } from "./builtins.ts";
+import { definedNames, isSafeBuiltin, isExactPhpBuiltin } from "./builtins.ts";
+import { PHP_BUILTIN_CLASSES } from "./php-builtins.gen.ts";
 
 export type SinkKind = "cmd_injection" | "ssrf" | "path_traversal" | "sql_concat";
 /** weak = a guard-like check was found in the handler (at offset `guardAt` of the handler text): it may or may not cover
@@ -1933,6 +1934,73 @@ const STATIC_PHP = /(?<![\w$\\>:])\\?(?:[A-Za-z_]\w*\\)*([A-Za-z_]\w*)::([A-Za-z
 /** W13A-F2 (AUTO-SEC-W13A A9): does a helper file read the request itself, computed once per file + language (a handler
  *  with thousands of case-only calls into one large file read it on every call: a hang) */
 const READS_FILE = new WeakMap<HelperFile, Map<SinkLang, boolean>>();
+/** W13A-F3 (AUTO-SEC-W13A A14): exact built-ins that run code the caller names (a callback, an autoloader, a handler):
+ *  a project function or class may run through them */
+const PHP_RUNS_CALLBACK = /^(?:call_user_func(?:_array)?|forward_static_call(?:_array)?|array_(?:map|filter|walk|walk_recursive|reduce)|u[ak]?sort|array_\w*u(?:diff|intersect|assoc|key)\w*|preg_replace_callback(?:_array)?|iterator_apply|register_\w+|set_(?:error|exception)_handler|spl_autoload_\w+|ob_start|create_function|assert|class_exists|interface_exists|trait_exists|enum_exists|is_callable|is_subclass_of|is_a|method_exists|property_exists|get_class_methods|get_parent_class|class_implements|class_parents|class_uses|unserialize|mb_ereg_replace_callback|session_set_save_handler|stream_wrapper_register|stream_filter_register|header_register_callback|libxml_set_external_entity_loader|xml_set_\w+|sqlite\w*create\w*|\w*callback\w*)$/i;
+/** words that read like a call `x (` but are syntax */
+const PHP_SYNTAX = new Set("and or xor case default use global const as insteadof static self parent print echo".split(" "));
+/**
+ * W13A-F3 (AUTO-SEC-W13A A14, the strict rule): does a PHP file that declares a case-only variant reach any project
+ * code outside itself? Only a file that reaches nothing outside it may prove a constant-argument case-only call harmless
+ * (its own text reads no request: readsRequest). Reaching = an include / require / eval; a call to a function that is
+ * neither declared in the file nor an exact PHP built-in (a namespaced or qualified name too); a method call `->m(` /
+ * `X::m(` whose method the file does not declare (a built-in class's static method excepted); a dynamic call (`$f(`,
+ * `$o->$m(`, `(expr)(`, `$a[k](`); a built-in that runs a callback or an autoloader; `new` of a class neither declared
+ * in the file nor a built-in class (in a namespaced file, a built-in only with a leading `\` or a global `use`); a base
+ * class, interface or trait neither declared in the file nor a built-in. One linear pass of regexes over the masked
+ * text; the answer is cached with readsRequest (READS_FILE), charged once.
+ */
+function phpReachesOther(masked: string): boolean {
+  if (/(?<![\w$\\>:])(?:include|include_once|require|require_once|eval)(?![\w$\\])/i.test(masked)) return true;
+  const fns = new Set<string>(), cls = new Set<string>(), imports = new Set<string>();
+  for (const m of masked.matchAll(/(?<![\w$])function[ \t\r\n]*&?[ \t\r\n]*([A-Za-z_]\w*)[ \t\r\n]*\(/gi)) fns.add(m[1].toLowerCase());
+  let firstClass = -1;
+  for (const m of masked.matchAll(/(?<![\w$:>])(?:class|trait|interface|enum)[ \t\r\n]+([A-Za-z_]\w*)/gi)) { cls.add(m[1].toLowerCase()); if (firstClass < 0) firstClass = m.index!; }
+  const namespaced = /(?<![\w$\\])namespace[ \t\r\n]+[A-Za-z_\\{]/i.test(masked) || /(?<![\w$\\])namespace[ \t\r\n]*\{/i.test(masked);
+  // top-level `use X;` / `use X, Y;` (before any class): global imports of a built-in class
+  for (const m of masked.slice(0, firstClass < 0 ? masked.length : firstClass).matchAll(/(?<![\w$])use[ \t\r\n]+([^;{(]+);/gi)) for (const n of m[1].split(",")) { const t = n.trim().replace(/^\\/, ""); if (/^[A-Za-z_]\w*$/.test(t)) imports.add(t.toLowerCase()); }
+  const classOk = (raw: string): boolean => {
+    const lead = raw.startsWith("\\"), n = raw.replace(/^\\+/, "");
+    if (n.includes("\\")) return false;
+    const low = n.toLowerCase();
+    if (low === "self" || low === "static") return true;
+    if (!lead && cls.has(low)) return true;
+    if (!PHP_BUILTIN_CLASSES.has(low)) return false;
+    return lead || !namespaced || imports.has(low);
+  };
+  // base classes, interfaces
+  for (const m of masked.matchAll(/(?<![\w$])(?:extends|implements)[ \t\r\n]+([^{]*)\{/gi)) for (const n of m[1].split(/[,\s]+/)) if (n && !/^(?:extends|implements)$/i.test(n) && !classOk(n)) return true;
+  // a trait `use` inside a class body
+  if (firstClass >= 0) for (const m of masked.slice(firstClass).matchAll(/(?<![\w$])use[ \t\r\n]+([^;{(]+)[;{]/gi)) for (const n of m[1].split(",")) { const t = n.trim(); if (t && !(!t.startsWith("\\") && !t.includes("\\") && cls.has(t.toLowerCase()))) return true; }
+  // new
+  for (const m of masked.matchAll(/(?<![\w$])new[ \t\r\n]+([^\s(;)]*)/gi)) {
+    const n = m[1];
+    if (/^(?:class|parent)$/i.test(n)) continue; // an anonymous class (its base is checked above) / the checked base
+    if (!/^\\?[A-Za-z_][\w\\]*$/.test(n) || !classOk(n)) return true; // `new $x`, `new (expr)`, another class
+  }
+  // dynamic calls
+  if (/(?:->|::)[ \t\r\n]*[${]/.test(masked) || /(?<![\w$>:])\$[A-Za-z_]\w*[ \t\r\n]*\(/.test(masked) || /[\]}][ \t\r\n]*\(/.test(masked)) return true;
+  for (const m of masked.matchAll(/(\([ \t]*(?:int|integer|float|double|real|string|bool|boolean|array|object|binary|unset)[ \t]*)?\)[ \t\r\n]*\(/gi)) if (!m[1]) return true;
+  // member calls
+  for (const m of masked.matchAll(/(\\?[A-Za-z_][\w\\]*|\$[A-Za-z_]\w*|\))?[ \t\r\n]*(\?->|->|::)[ \t\r\n]*([A-Za-z_]\w*)[ \t\r\n]*\(/g)) {
+    const recv = m[1] ?? "", meth = m[3].toLowerCase();
+    if (fns.has(meth) && (m[2] !== "::" || /^(?:self|static)$/i.test(recv) || cls.has(recv.toLowerCase()) || recv.startsWith("$"))) continue;
+    if (m[2] === "::" && /^parent$/i.test(recv)) continue; // the base itself was checked above (a built-in or declared here)
+    if (m[2] === "::" && recv && !recv.startsWith("$") && !cls.has(recv.replace(/^\\+/, "").toLowerCase()) && classOk(recv)) continue;
+    return true;
+  }
+  // plain calls
+  for (const m of masked.matchAll(/(?<![\w$\\>:])(\\?(?:[A-Za-z_]\w*\\)*[A-Za-z_]\w*)[ \t\r\n]*\(/g)) {
+    const raw = m[1], pre = masked.slice(Math.max(0, m.index! - 24), m.index!);
+    if (/(?<![\w$])(?:function|fn|new)[ \t\r\n]*&?[ \t\r\n]*$/i.test(pre)) continue;
+    const lead = raw.startsWith("\\"), n = raw.replace(/^\\+/, ""), low = n.toLowerCase();
+    if (n.includes("\\")) return true;
+    if (PHP_SYNTAX.has(low)) continue;
+    if (!lead && fns.has(low)) continue;
+    if (!isExactPhpBuiltin(low) || PHP_RUNS_CALLBACK.test(low)) return true;
+  }
+  return false;
+}
 /** W13A-F2 (AUTO-SEC-W13A A9): each helper index's names lower-cased, built once (methodCase looked at every name per call) */
 const LOWER_NAMES = new WeakMap<HelperIndex, Map<string, string[]>>();
 const lowerNames = (tix: HelperIndex): Map<string, string[]> => {
@@ -2339,7 +2407,8 @@ function followHelpers(own: { res: SinkResult; ctx: HandlerCtx }, code: string, 
       if (v === undefined) {
         work -= f.masked.length;
         if (work < 0) { over = true; return true; }
-        v = readsRequest(f.code, f.masked, R, lang);
+        // W13A-F3 (AUTO-SEC-W13A A14): PHP: a file that reaches other project code proves nothing either (listed)
+        v = readsRequest(f.code, f.masked, R, lang) || (lang === "php" && phpReachesOther(f.masked));
         if (!m) READS_FILE.set(f, (m = new Map()));
         m.set(lang, v);
       }

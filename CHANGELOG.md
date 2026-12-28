@@ -15,6 +15,11 @@
   constant arguments. Project functions with a PHP-owned prefix (`mb_run_ping`) and, in a namespaced file, exact
   built-in names are searched too. The pool is read once per file and each declaration file's answer is cached, so
   thousands of such calls into one large file no longer slow the scan to a crawl.
+  The quiet exception is strict: a missing, skipped or too-large file anywhere in the required / included pool, or a
+  require that cannot be placed, also proves nothing (listed), and a constant argument stays quiet only when the file
+  declaring the variant reads no request AND reaches no other project code (no include / require, no call to a project
+  function or to a method it does not declare, no dynamic call or callback built-in, no `new`, base class or trait from
+  elsewhere). Each file's lower-cased declarations are indexed once per scan.
 - Python: an `__init__` that calls `super().__init__(...)` (or `super(C, self).__init__(...)`) runs the base's constructor,
   in the same file or another project file; `__new__` and a dataclass's `__post_init__` run on construction like
   `__init__` (XWATCH list 56, review LOWs, quiet before). The call is followed, and also listed when it carries input

@@ -1252,6 +1252,21 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
     }
     return d;
   };
+  /** W13A-F3 (AUTO-SEC-W13A A13): a file's class-like and function declarations lower-cased (lower -> exact spellings),
+   *  built once per file for the scan (each declaration charged one work unit, on top of phpDecl's one read) */
+  const lowDeclCache = new WeakMap<HelperFile, { cls: Map<string, string[]>; fn: Map<string, string[]> }>();
+  const lowDecl = (f: HelperFile): { cls: Map<string, string[]>; fn: Map<string, string[]> } => {
+    let e = lowDeclCache.get(f);
+    if (!e) {
+      const d = phpDecl(f), put = (m: Map<string, string[]>, x: string) => { const k = x.toLowerCase(); let a = m.get(k); if (!a) m.set(k, (a = [])); if (!a.includes(x)) a.push(x); };
+      e = { cls: new Map(), fn: new Map() };
+      for (const x of d.classes) put(e.cls, x);
+      for (const x of d.fns) put(e.fn, x);
+      work -= d.classes.size + d.fns.size;
+      lowDeclCache.set(f, e);
+    }
+    return e;
+  };
   /** XW33 item 2: the files reachable through wildcards / same-package / required files that hold `name`, following
    *  their own wildcards (a barrel of barrels, an include of an include), each file once. */
   const poolSearch = (pool: string[], name: string, lang: SinkLang, seen: Set<string>, depth: number, acc: { found: { file: HelperFile; name: string }[]; unres: boolean }): "over_budget" | "unresolved" | null => {
@@ -1378,7 +1393,12 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
           if (targets?.some((t) => { const d = phpDecl(t.file); return kind === "class" ? d.classes.has(t.name) : d.fns.has(t.name); })) return undefined;
           const w = poolWalk(), low = name.toLowerCase();
           let found = false;
-          for (const [x, fs] of (kind === "class" ? w.cls : w.fn).get(low) ?? []) if (x !== name) { found = true; for (const f of fs) noteCase(name, kind, f); }
+          // W13A-F3 (AUTO-SEC-W13A A13): each reached file's lower-cased index (built once per file, lowDecl) is asked for
+          // this one name, one work unit per file; a spent budget is a walk cut short (listed, below)
+          for (const f of w.files) {
+            if (--work < 0) { w.incomplete = true; break; }
+            for (const x of (kind === "class" ? lowDecl(f).cls : lowDecl(f).fn).get(low) ?? []) if (x !== name) { found = true; noteCase(name, kind, f); }
+          }
           // W13A-F2 (AUTO-SEC-W13A A7): a walk cut short (past 256 files, deeper than 6 levels, a spent budget) proves
           // nothing: fail CLOSED, listed even for a zero-argument call, and a found variant is not proof either (A8)
           if (w.incomplete) { caseBad.add(`${kind ?? ""}\0${name}`); return "case_only"; }
@@ -1396,15 +1416,20 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
        *  top-level functions), built from phpDecl (its one read of each file is the only byte charge).
        *  W13A-F2 (AUTO-SEC-W13A A9 / A7): walked ONCE per file, not once per name (a handler with many distinct names stays
        *  linear), and `incomplete` when the walk could not see the whole pool */
-      type PoolIx = { cls: Map<string, Map<string, HelperFile[]>>; fn: Map<string, Map<string, HelperFile[]>>; incomplete: boolean };
+      /*  W13A-F3 (AUTO-SEC-W13A A13): the walk keeps only the files it reached; their lower-cased declarations come from
+       *  lowDecl (one index per file for the whole scan, never rebuilt per walk).
+       *  W13A-F3 (AUTO-SEC-W13A A12): ANY file of the pool the walk cannot read in full (missing, skipped, too large, past
+       *  the caps, a blind file over 1 MiB) and any require / include that could not be placed (unresolvedStar, here or in
+       *  a reached file) makes the walk incomplete: a variant may hide there, so nothing is proved (listed) */
+      type PoolIx = { files: HelperFile[]; incomplete: boolean };
       let pw: PoolIx | undefined;
       const poolWalk = (): PoolIx => {
         if (pw) return pw;
-        const w: PoolIx = (pw = { cls: new Map(), fn: new Map(), incomplete: false });
-        const put = (m: PoolIx["cls"], x: string, f: HelperFile) => { const k = x.toLowerCase(); let e = m.get(k); if (!e) m.set(k, (e = new Map())); let fs = e.get(x); if (!fs) e.set(x, (fs = [])); if (!fs.includes(f)) fs.push(f); };
-        const add = (f: HelperFile) => { const d = phpDecl(f); for (const x of d.classes) put(w.cls, x, f); for (const x of d.fns) put(w.fn, x, f); };
-        if (!hf.blind) add(hf);
+        const w: PoolIx = (pw = { files: [], incomplete: false });
+        const add = (f: HelperFile) => { if (f.blind) w.incomplete = true; else { lowDecl(f); w.files.push(f); } };
+        if (hf.blind) w.incomplete = true; else add(hf);
         const l = get(), seen = new Set<string>([path]);
+        if (l.unresolvedStar) w.incomplete = true;
         let q = [...l.star, ...l.siblings];
         for (let d = 0, n = 0; ; d++) {
           q = q.filter((p) => !seen.has(p));
@@ -1418,11 +1443,11 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
             if (++n > 256 || --work < 0) { w.incomplete = true; return w; }
             const f = open(p, lang);
             // a file past the scan's file / byte caps may declare the variant: not the whole pool
-            if (typeof f === "string") { if (f === "over_budget") w.incomplete = true; continue; }
+            if (typeof f === "string") { w.incomplete = true; continue; }
             add(f);
             if (work < 0) { w.incomplete = true; return w; }
             const sub = linksOf.get(f)?.();
-            if (sub) next.push(...sub.star, ...sub.siblings);
+            if (sub) { if (sub.unresolvedStar) w.incomplete = true; next.push(...sub.star, ...sub.siblings); }
           }
           q = next;
         }
