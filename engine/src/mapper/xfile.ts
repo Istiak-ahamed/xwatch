@@ -393,7 +393,7 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
   /** XW39B (review XW39 2): project files never read (the reader's caps / size limit / links) and a truncated listing */
   const skippedPaths = missing.paths ?? [], truncated = missing.truncated === true;
   const baseOf = (p: string) => p.slice(p.lastIndexOf("/") + 1);
-  let files = 0, bytes = 0, work = budget, afWork = MAX_XWORK_FILES, pcWork = MAX_XWORK_FILES;
+  let files = 0, bytes = 0, work = budget, afWork = MAX_XWORK_FILES, pcWork = budget;
   const seenForeign = new Set<string>();
   /** a foreign file for the follower: counted against the scan budget the first time it is read */
   const open = (p: string, lang: SinkLang): HelperFile | "unresolved" | "over_budget" => {
@@ -1382,12 +1382,13 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
         const index = (f: HelperFile) => {
           let ci = caseIx.get(f);
           if (!ci) {
-            work -= f.masked.length;
+            // built from phpDecl (class / trait / interface / enum, newline-separated too: A1, and top-level functions), whose
+            // one read of the file is the only byte charge (none when the exact search already read it)
+            const d = phpDecl(f);
             ci = { cls: new Map(), fn: new Map() };
             const put = (m: Map<string, Set<string>>, x: string) => { const k = x.toLowerCase(); let e = m.get(k); if (!e) m.set(k, (e = new Set())); e.add(x); };
-            for (const x of phpDecl(f).classes) put(ci.cls, x);
-            for (const x of declaredNames(f.masked, lang)) put(ci.cls, x);
-            for (const x of phpDecl(f).fns) put(ci.fn, x);
+            for (const x of d.classes) put(ci.cls, x);
+            for (const x of d.fns) put(ci.fn, x);
             caseIx.set(f, ci);
           }
           const hit = (kind === "class" ? ci.cls : ci.fn).get(low);
