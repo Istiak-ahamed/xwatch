@@ -16,6 +16,8 @@ import { uploadExports, describeUpload, securityHubHost, type ClosePolicy } from
 import { fromLocal, type LocalFinding } from "../src/export/model.ts";
 import { exportArgsFrom, ExportArgsError, type ExportArgs } from "../src/export/args.ts";
 import { runCheck } from "../src/cli/check.ts";
+import { plainSafe } from "../src/app/check-app.ts";
+import { cut } from "../src/export/asff.ts";
 import { closeScope, pullRequestRun } from "../src/export/close-scope.ts";
 
 const NOW = new Date("2026-12-29T10:00:00Z");
@@ -360,6 +362,33 @@ test("Security Hub: a partial brain check (checked < sent) closes nothing; an on
       const rs = await uploadExports(list, args(), { repoId: REPO, run: "check", now: NOW, close }, { env: ENV_AWS, endpoints: { securityhub: m.url } });
       assert.equal(rs[0]!.closed, closes, JSON.stringify(close) + JSON.stringify(rs[0]));
       if (close.checked! < close.sent!) assert.match(rs[0]!.closeNote ?? "", /only 2 of 3 routes were checked/);
+    } finally { await m.close(); }
+  }
+});
+
+test("close-out: Not assessed files are compared in the stored form (whitespace, invisible characters, the 1024 cut); no usable file stays open", async () => {
+  const long = "src/" + "d".repeat(1100) + ".ts";
+  const stored = (f: string) => plainSafe(f).length > 1024 ? cut(plainSafe(f), 1024) : plainSafe(f); // what asff.ts writes
+  for (const [raw, storedFile] of [
+    ["src/a  b.ts", stored("src/a  b.ts")],
+    ["src/​zw.ts", stored("src/​zw.ts")],
+    [" src/edge.ts\t", stored(" src/edge.ts\t")],
+    [long, stored(long)],
+  ] as [string, string][]) {
+    assert.notEqual(raw, storedFile);
+    const m = await mock(hub([openHub("xwatch/na", {}, storedFile)]));
+    try {
+      const rs = await uploadExports(fromLocal(findings(1), { repoId: REPO }), args(), { repoId: REPO, run: "check", now: NOW, close: { ...OPEN, notAssessedFiles: new Set([raw]) } }, { env: ENV_AWS, endpoints: { securityhub: m.url } });
+      assert.equal(rs[0]!.closed, 0, JSON.stringify(raw.slice(0, 40)));
+    } finally { await m.close(); }
+  }
+  // a stored finding with no file stays open while anything is Not assessed; with nothing Not assessed it closes
+  for (const [na, closes] of [[new Set(["src/x.ts"]), 0], [new Set<string>(), 1]] as [Set<string>, number][]) {
+    const nofile = { ...openHub("xwatch/nofile", {}), Resources: [{ Type: "Other", Id: "xwatch:r", Details: { Other: {} } }] };
+    const m = await mock(hub([nofile]));
+    try {
+      const rs = await uploadExports(fromLocal(findings(1), { repoId: REPO }), args(), { repoId: REPO, run: "check", now: NOW, close: { ...OPEN, notAssessedFiles: na } }, { env: ENV_AWS, endpoints: { securityhub: m.url } });
+      assert.equal(rs[0]!.closed, closes);
     } finally { await m.close(); }
   }
 });

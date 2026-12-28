@@ -14,7 +14,8 @@
  *   - (per finding) its file is "Not assessed" this run, or its own check family did not run: a brain finding on an
  *     offline run, a baseline finding on an online run.
  */
-import { exportAsff, asffBatches, asffProductArn } from "./asff.ts";
+import { exportAsff, asffBatches, asffProductArn, cut } from "./asff.ts";
+import { plainSafe } from "../app/check-app.ts";
 import { exportScc } from "./scc.ts";
 import { onlyProven, type ExportFinding } from "./model.ts";
 import type { ExportArgs } from "./args.ts";
@@ -77,9 +78,27 @@ function closeBlock(o: UploadOptions, failed: number, _current: number): string 
   return undefined;
 }
 
+const naCache = new WeakMap<ReadonlySet<string>, Set<string>>();
+/** The Not assessed files in every form a stored record can hold them: plainSafe (SCC, SARIF) and cut to 1024 (ASFF). */
+function notAssessedKeys(files: ReadonlySet<string> | undefined): Set<string> {
+  if (!files || files.size === 0) return new Set();
+  let k = naCache.get(files);
+  if (!k) {
+    k = new Set();
+    for (const f of files) { const p = plainSafe(f); k.add(p); k.add(cut(p, 1024)); }
+    naCache.set(files, k);
+  }
+  return k;
+}
+
 /** Keep this open finding open? (per-finding fail-closed rules) */
 function keepOpen(o: UploadOptions, origin: unknown, file: unknown): boolean {
-  if (typeof file === "string" && o.close.notAssessedFiles?.has(file)) return true;
+  const na = notAssessedKeys(o.close.notAssessedFiles);
+  if (na.size > 0) {
+    // stored files went through plainSafe (and cut to 1024 for ASFF): compare both sides in that same form
+    if (typeof file !== "string" || plainSafe(file) === "") return true; // no usable file: it may be a Not assessed one
+    if (na.has(file) || na.has(plainSafe(file))) return true;
+  }
   if (o.close.offline && origin === "brain") return true;
   if (!o.close.offline && origin === "baseline") return true; // baseline checks run offline only: an online run cannot say it is fixed
   return false;
