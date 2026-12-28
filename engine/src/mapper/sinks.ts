@@ -2249,10 +2249,21 @@ function followHelpers(own: { res: SinkResult; ctx: HandlerCtx }, code: string, 
         // (`Pinger(h)` for a `class Pinger(Base):` of the handler's own file was never looked at: silent)
         const ct = classTarget(sc.file, ix, lang, m[1]);
         const open = m.index! + m[0].length - 1;
-        if (ct === "inert") continue;
-        if (!ct) { work -= 1; notFollowed("unresolved", ctx, bodyCode, bodyMasked, open, table[open]); continue; }
-        const h = ctorHome.get(ct);
-        defs = [ct]; groups = [{ defs, sc: h ? { file: h.file, ix: h.ix, x: sc.x + h.hops } : sc }];
+        // W11G-2 (a) (AUTO-SEC 1): a local class never hides an IMPORT of the same name (`try: from app.pinger import
+        // Pinger` / `except ImportError: class Pinger: pass`, a nested `class Pinger` beside the import, a fallback that
+        // only stores values): the import is followed too, and listed when it cannot be read. "inert" stops the reader
+        // only when the name has no import binding (or the import is a library). Was silent
+        const imp = sc.file.link?.(m[1]) !== undefined ? lookup(m[1], sc) : undefined;
+        const impGroups = Array.isArray(imp) ? imp : [];
+        if (typeof imp === "string") { work -= 1; notFollowed(imp, ctx, bodyCode, bodyMasked, open, table[open]); }
+        if (ct === "inert" || !ct) {
+          if (!ct) { work -= 1; notFollowed("unresolved", ctx, bodyCode, bodyMasked, open, table[open]); }
+          if (!impGroups.length) continue;
+          groups = impGroups; defs = impGroups[0].defs;
+        } else {
+          const h = ctorHome.get(ct);
+          defs = [ct]; groups = [{ defs, sc: h ? { file: h.file, ix: h.ix, x: sc.x + h.hops } : sc }, ...impGroups];
+        }
       }
       if (!defs) {
         // XW33: a name imported from another project file (never `this.x(` / `self.x(`: a method of this file's type)
