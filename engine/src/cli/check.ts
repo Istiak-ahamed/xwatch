@@ -24,7 +24,8 @@ import type { BrainEndpoint, FetchLike } from "../brain/client.ts";
 import { loadOrCreateInstall, repoTagFor, rootCommit } from "../brain/identity.ts";
 import { xwatchHome, assertOutsideRepos } from "../brain/sent-log.ts";
 import { refuseOutputsInside } from "../util/outside-repo.ts";
-import { exportArgsFrom, ExportArgsError, EXPORT_USAGE, EXPORT_VALUE_FLAGS, EXPORT_BOOL_FLAGS, fromCheck, writeExports, exportRepoId, type ExportArgs } from "../export/index.ts";
+import { exportArgsFrom, ExportArgsError, EXPORT_USAGE, EXPORT_VALUE_FLAGS, EXPORT_BOOL_FLAGS, fromCheck, writeExports, exportRepoId, uploadExports, describeUpload, type ExportArgs } from "../export/index.ts";
+import type { UploadDeps } from "../export/upload.ts";
 import { PACKAGE_VERSION } from "../version.ts";
 
 export const CHECK_USAGE = "usage: xwatch check [--show-payload] [--repo <dir>] " + EXPORT_USAGE;
@@ -91,6 +92,8 @@ export interface CheckSeams {
   endpoint?: BrainEndpoint;
   now?: () => number;
   powBits?: number;
+  /** tests only: the upload's fetch and a local mock's endpoints. */
+  upload?: Pick<UploadDeps, "fetch" | "endpoints" | "googleTokenUrl">;
 }
 
 export async function runCheck(argv: readonly string[], env: { [k: string]: string | undefined }, io: CheckIo, seams: CheckSeams = {}): Promise<number> {
@@ -113,8 +116,18 @@ export async function runCheck(argv: readonly string[], env: { [k: string]: stri
       io.stdout(renderReport(r, PLAIN));
       if (args.export) {
         const repoId = await exportRepoId(args.export, repo.top, env, (l) => io.stderr(`xwatch check: note: ${l}\n`));
-        const written = await writeExports(fromCheck(shownFindings(r), { repoId }), args.export, { repoTop: repo.top, repoId, toolVersion: PACKAGE_VERSION, sarifCategory: "xwatch-check/", now: seams.now ? new Date(seams.now()) : undefined });
+        const list = fromCheck(shownFindings(r), { repoId });
+        const now = seams.now ? new Date(seams.now()) : new Date();
+        const written = await writeExports(list, args.export, { repoTop: repo.top, repoId, toolVersion: PACKAGE_VERSION, sarifCategory: "xwatch-check/", now, run: "check" });
         io.stderr(`xwatch check: wrote ${written.length} export file(s): ${written.join(", ") || "none (no findings for ASFF)"}\n`);
+        if (args.export.upload) {
+          // opt-in only: without --upload no cloud call is made. Closing fixed findings fails closed (export/upload.ts).
+          const close = args.export.onlyProven
+            ? { enabled: false, why: "--only-proven sends proven findings only, so nothing was closed" }
+            : { enabled: true, notAssessedFiles: new Set(r.notAssessed.map((n) => n.file).filter((f): f is string => !!f)), offline: r.mode === "offline", checked: r.checked };
+          const rs = await uploadExports(list, args.export, { repoId, run: "check", now, toolVersion: PACKAGE_VERSION, close }, { env, homedir: seams.homedir, ...seams.upload });
+          if (!describeUpload(rs, (l) => io.stderr(`xwatch check: ${l}\n`))) return 2;
+        }
       }
       return 0;
     }

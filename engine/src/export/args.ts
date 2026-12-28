@@ -5,6 +5,7 @@
  *   ASFF:  --asff-account <12 digits> --asff-region <region> [--asff-partition aws|aws-cn|aws-us-gov|aws-eusc] [--asff-product-arn <arn>]
  *          (the partition defaults to the one the region belongs to, and a mismatch is refused)
  *          (or XWATCH_ASFF_ACCOUNT, XWATCH_ASFF_REGION / AWS_REGION / AWS_DEFAULT_REGION, XWATCH_ASFF_PARTITION)
+ *   UPLOAD (opt-in, your own cloud login): --upload securityhub|scc[,…]  (needs --format asff / scc respectively)
  *   SCC:   --scc-source organizations/<o>/sources/<s> [--scc-resource <full resource name>]  (or XWATCH_SCC_SOURCE)
  *
  * Nothing about the cloud is guessed: a format whose account, region or source is missing is refused (exit 2).
@@ -15,11 +16,11 @@ import { SCC_SOURCE_RE } from "./scc.ts";
 export const FORMATS = ["sarif", "asff", "ocsf", "scc", "sentinel"] as const;
 export type Format = (typeof FORMATS)[number];
 
-export const EXPORT_VALUE_FLAGS = ["--format", "--out", "--repo-id", "--asff-account", "--asff-region", "--asff-partition", "--asff-product-arn", "--scc-source", "--scc-resource"] as const;
+export const EXPORT_VALUE_FLAGS = ["--format", "--out", "--repo-id", "--asff-account", "--asff-region", "--asff-partition", "--asff-product-arn", "--scc-source", "--scc-resource", "--upload"] as const;
 export const EXPORT_BOOL_FLAGS = ["--only-proven"] as const;
 
 export const EXPORT_USAGE =
-  "[--format sarif|asff|ocsf|scc|sentinel[,…] --out <dir> [--only-proven] [--repo-id id] [--asff-account n --asff-region r] [--scc-source organizations/o/sources/s]]";
+  "[--format sarif|asff|ocsf|scc|sentinel[,…] --out <dir> [--only-proven] [--repo-id id] [--asff-account n --asff-region r] [--scc-source organizations/o/sources/s] [--upload securityhub,scc]]";
 
 export class ExportArgsError extends Error {}
 
@@ -30,6 +31,8 @@ export interface ExportArgs {
   repoId?: string;
   asff?: { account: string; region: string; partition: string; productArn?: string };
   scc?: { source: string; resource?: string };
+  /** opt-in direct upload with the customer's own cloud login (export/upload.ts); absent = no cloud call at all. */
+  upload?: ("securityhub" | "scc")[];
 }
 
 const PARTITIONS = new Set(["aws", "aws-cn", "aws-us-gov", "aws-eusc"]);
@@ -96,6 +99,22 @@ export function exportArgsFrom(seen: Seen, cwd: string, env: Env): ExportArgs | 
     r.scc = { source, ...(resource ? { resource } : {}) };
   } else if (seen.has("--scc-source") || seen.has("--scc-resource")) {
     throw new ExportArgsError("the --scc-* flags need --format scc");
+  }
+
+  const up = v("--upload");
+  if (up !== undefined) {
+    const targets: ("securityhub" | "scc")[] = [];
+    for (const part of up.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean)) {
+      if (part !== "securityhub" && part !== "scc") throw new ExportArgsError(`--upload: unknown target ${part.slice(0, 20).replace(/[^\x20-\x7e]/g, "?")} (securityhub or scc)`);
+      if (!targets.includes(part)) targets.push(part);
+    }
+    if (!targets.length) throw new ExportArgsError("--upload needs securityhub and/or scc");
+    if (targets.includes("securityhub")) {
+      if (!r.asff) throw new ExportArgsError("--upload securityhub needs --format asff (the upload sends exactly those findings)");
+      if (r.asff.partition === "aws-eusc") throw new ExportArgsError("--upload securityhub: the aws-eusc partition is not supported for upload yet (upload the files with your CLI)");
+    }
+    if (targets.includes("scc") && !r.scc) throw new ExportArgsError("--upload scc needs --format scc (the upload sends exactly those findings)");
+    r.upload = targets;
   }
   return r;
 }

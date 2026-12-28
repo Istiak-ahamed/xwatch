@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- Exports: opt-in direct upload, `--upload securityhub,scc` on `xwatch check` / `xwatch scan` (needs `--format asff` /
+  `scc`). AWS Security Hub BatchImportFindings in calls of 1-100 (SigV4 signed with your own AWS login from env or the
+  shared credentials file; no AWS SDK) and Google SCC findings.patch (your own token or ADC file). `xwatch check --upload`
+  closes findings this repo's check no longer reports (Security Hub ARCHIVED, SCC INACTIVE), statelessly, and fails
+  closed: never from a scan or `--only-proven`, never after a failed import or a zero-route run, never for a "Not
+  assessed" file or a brain finding on an offline run. A refused finding is named and exits 2. ASFF ProductFields gain
+  `xwatch/repo` and `xwatch/run`; SCC source properties gain `run`. Without `--upload` nothing changes: no cloud call.
+
 ## 0.2.11 (28 December 2026)
 
 - PHP: classes and functions reached only through Composer's autoloader are followed (XWATCH list 50, was silent):

@@ -530,8 +530,8 @@ In CI, start it in the job, call `scan_changes` on the checked-out repo, and fai
 ## Send results to your security tools
 
 `xwatch check` and `xwatch scan` can also write their results as files in the formats security teams already use.
-XWatch **only writes files**: it has no cloud SDK, makes no cloud call and never holds cloud credentials. The upload
-is one line of your own cloud CLI, run by you or your CI job with your own login.
+By default XWatch **only writes files**: it has no cloud SDK, makes no cloud call and reads no cloud credentials. The upload
+is one line of your own cloud CLI, run by you or your CI job with your own login, or the opt-in `--upload` below.
 
 ```bash
 xwatch check --format sarif,asff,ocsf,scc,sentinel --out "$RUNNER_TEMP/xwatch" \
@@ -571,10 +571,9 @@ and when one workflow scans several checkouts. Two findings with the same rule a
 in line order, so adding a third one above them moves the numbers (no copies appear; an alert's history can move to its
 neighbour).
 
-**Fixed results are not closed yet.** XWatch keeps no state between runs: a finding that is gone is simply not written
-again. GitHub code scanning closes it by itself; AWS Security Hub and Google SCC keep it `ACTIVE` until you archive it
-there (planned: remember the previous ids in `--out` and write `ARCHIVED` / `INACTIVE` for the ones that vanished).
-For the same reason `CreatedAt` (ASFF) and `eventTime` (SCC) are the time of this run, not the first time it was seen.
+**Fixed results in the files.** XWatch keeps no state between runs: a finding that is gone is simply not written
+again. GitHub code scanning closes it by itself; with the files alone, AWS Security Hub and Google SCC keep it `ACTIVE`
+until you archive it there. `--upload` (below) closes them for you. For the same reason `CreatedAt` (ASFF) and `eventTime` (SCC) are the time of this run, not the first time it was seen.
 `--out` must be yours and not writable by other users (an existing shared directory such as `/tmp/x` with mode 0777 is
 refused, so nobody else can add a file the upload loop would send; Windows has no such check).
 `--out` must be outside the scanned repo, like `--sarif`. Cloud ids are never guessed: ASFF needs `--asff-account` and
@@ -582,6 +581,43 @@ refused, so nobody else can add a file the upload loop would send; Windows has n
 `aws-cn`, `aws-us-gov` and `aws-eusc` included, and a `--asff-partition` that does not match it is refused;
 `--asff-product-arn` for your own product ARN, in the same partition and region), SCC needs `--scc-source` (or `XWATCH_SCC_SOURCE`;
 `--scc-resource` to attach findings to one resource).
+
+### Direct upload (opt-in): `--upload securityhub,scc`
+
+Add `--upload securityhub` (needs `--format asff`) and/or `--upload scc` (needs `--format scc`) and XWatch sends the
+same records itself, with **your own** cloud login, to that cloud's own endpoint only. Without the flag nothing is
+sent anywhere. Login, read only when `--upload` is given:
+
+- **AWS:** `AWS_ACCESS_KEY_ID` + `AWS_SECRET_ACCESS_KEY` (+ `AWS_SESSION_TOKEN`; this is what
+  `aws-actions/configure-aws-credentials` sets), else static keys for `AWS_PROFILE` in `~/.aws/credentials` / `~/.aws/config`.
+  SSO, `credential_process`, assumed roles and instance or container roles are not read directly: run
+  `eval "$(aws configure export-credentials --format env)"` first. Needs `securityhub:BatchImportFindings` and
+  `securityhub:GetFindings`. Partitions `aws`, `aws-us-gov` and `aws-cn` (`aws-eusc`: files only for now).
+- **Google:** `GOOGLE_OAUTH_ACCESS_TOKEN` (e.g. `"$(gcloud auth print-access-token)"`), else the application default
+  credentials file of type `service_account` or `authorized_user`. Workload identity (`external_account`) files: pass a
+  token instead. Needs permission to update and list findings in that source.
+
+```bash
+xwatch check --format asff,scc --out "$RUNNER_TEMP/xwatch" --upload securityhub,scc \
+  --asff-account 123456789012 --asff-region eu-west-1 --scc-source organizations/123/sources/456
+```
+
+Security Hub gets `BatchImportFindings` calls of 1-100 findings; SCC gets one `findings.patch` per finding. Every
+finding that is refused is named and the run exits 2, never a quiet success.
+
+**Closing fixed findings.** After the upload, `xwatch check --upload` lists the cloud's open findings for **this repo
+and this kind of run** (each record carries `xwatch/repo` and `xwatch/run`) and closes the ones this run no longer
+reports: Security Hub `RecordState` `ARCHIVED`, SCC state `INACTIVE`. Nothing is kept on disk, so it works on fresh CI
+runners. It errs on the side of leaving a finding open, never of hiding a real one:
+
+- `xwatch scan --upload` never closes anything (a scan reads only the changed paths), and neither does `--only-proven`;
+- nothing is closed when any finding of this run failed to import, or when the run checked no routes;
+- a finding stays open when its file is "Not assessed" in this run, or when it came from the brain and this run was offline.
+
+Tested against local stand-ins of both APIs (request shapes, signing, batching, closing); not yet against a live
+account.
+
+### Upload with your own CLI
 
 The uploads below are **setup shown for** each cloud, not tested by us (we have no accounts there yet):
 
