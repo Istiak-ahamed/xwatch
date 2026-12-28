@@ -2176,9 +2176,11 @@ function followHelpers(own: { res: SinkResult; ctx: HandlerCtx }, code: string, 
   let skipped = own.res.skipped, followed = 0, over = false, unread = false, work = HELPER_WORK;
   const memo = new Set<string>();
   /** XW33: the definitions a call names, in the scope's own file, else through its imports into another project file
-   *  (a barrel / re-export is one more hop). "unresolved" / "over_budget": listed when the call carries input. */
-  const lookup = (name: string, sc: Scope, ns?: string): { defs: HelperDef[]; sc: Scope }[] | "unresolved" | "over_budget" | undefined => {
-    if (ns === undefined) { const l = sc.ix.byName.get(name); if (l) return [{ defs: l, sc }]; }
+   *  (a barrel / re-export is one more hop). "unresolved" / "over_budget": listed when the call carries input.
+   *  W11G-2 (b) (AUTO-SEC 2): `isNew` (a PHP `new Name(`): PHP names are folded, so a function or method `pinger` shares the
+   *  key of `class Pinger`; after `new` the class is resolved first (same file and in each linked file), never the function */
+  const lookup = (name: string, sc: Scope, ns?: string, isNew = false): { defs: HelperDef[]; sc: Scope }[] | "unresolved" | "over_budget" | undefined => {
+    if (ns === undefined && !isNew) { const l = sc.ix.byName.get(name); if (l) return [{ defs: l, sc }]; }
     const go = (f: HelperFile, n: string, q: string | undefined, x: number, seen: Set<string>): { defs: HelperDef[]; sc: Scope }[] | "unresolved" | "over_budget" | undefined => {
       const ln = f.link?.(n, q);
       if (ln === undefined || ln === "unresolved" || ln === "over_budget") return ln;
@@ -2191,7 +2193,7 @@ function followHelpers(own: { res: SinkResult; ctx: HandlerCtx }, code: string, 
         seen.add(key);
         const tix = indexOf(t.file, lang);
         if (!tix) return "unresolved"; // too large or unreadable: listed
-        const l = tix.byName.get(t.name);
+        const l = isNew && classIndex(t.file, lang).classes.has(t.name) ? undefined : tix.byName.get(t.name);
         if (l) { found.push({ defs: l, sc: { file: t.file, ix: tix, x: x + 1 } }); continue; }
         // a class / type of that name (`MyForm(request.POST)`, `new User(body)`): a type, or a class whose constructor
         // makes no call, is inert; a constructor that makes calls is followed like a helper (XW33 item 7)
@@ -2240,7 +2242,11 @@ function followHelpers(own: { res: SinkResult; ctx: HandlerCtx }, code: string, 
         at = m.index! + (/^(?:this\s*\.\s*|self\.|\$this->|self::|static::|cls\.)/.exec(m[0])?.[0].length ?? 0);
         if (csCallAt.has(at)) continue;
       }
-      let defs = ix.byName.get(m[1]);
+      // W11G-2 (b) (AUTO-SEC 2): after a PHP `new` (`new Pinger(`, `new \App\Pinger(`) the name is a class: a function or
+      // method whose folded name matches (`pinger($x)`, `PINGER($x)`) never hides its constructor. Was silent
+      const isNew = lang === "php" && !/^(?:self\.|this\.|\$this->|self::|static::|cls\.)/.test(m[0])
+        && /(?<![\w$])new\s+(?:\\?[A-Za-z_]\w*\\)*\\?$/i.test(bodyMasked.slice(Math.max(0, m.index! - 200), m.index!));
+      let defs = isNew ? undefined : ix.byName.get(m[1]);
       let groups: { defs: HelperDef[]; sc: Scope }[] | null = defs ? [{ defs, sc }] : null;
       if (!defs && (lang === "js" || lang === "php" || lang === "python") && classIndex(sc.file, lang).classes.has(m[1]) && !/^(?:this\.|\$this->|self::|static::|self\.|cls\.)/.test(m[0])) {
         // XW37 (item 18): `new Pinger(h)` for a class of this file: its constructor (or its base's, here or in another
@@ -2253,7 +2259,7 @@ function followHelpers(own: { res: SinkResult; ctx: HandlerCtx }, code: string, 
         // Pinger` / `except ImportError: class Pinger: pass`, a nested `class Pinger` beside the import, a fallback that
         // only stores values): the import is followed too, and listed when it cannot be read. "inert" stops the reader
         // only when the name has no import binding (or the import is a library). Was silent
-        const imp = sc.file.link?.(m[1]) !== undefined ? lookup(m[1], sc) : undefined;
+        const imp = sc.file.link?.(m[1]) !== undefined ? lookup(m[1], sc, undefined, isNew) : undefined;
         const impGroups = Array.isArray(imp) ? imp : [];
         if (typeof imp === "string") { work -= 1; notFollowed(imp, ctx, bodyCode, bodyMasked, open, table[open]); }
         if (ct === "inert" || !ct) {
@@ -2268,7 +2274,7 @@ function followHelpers(own: { res: SinkResult; ctx: HandlerCtx }, code: string, 
       if (!defs) {
         // XW33: a name imported from another project file (never `this.x(` / `self.x(`: a method of this file's type)
         if (!sc.file.link ||/^(?:self\.|this\s*\.|\$this->|self::|static::|cls\.)/.test(m[0])) continue;
-        const r = lookup(m[1], sc);
+        const r = lookup(m[1], sc, undefined, isNew);
         if (r === undefined) continue;
         if (typeof r === "string") { const open = m.index! + m[0].length - 1; work -= 1; notFollowed(r, ctx, bodyCode, bodyMasked, open, table[open]); csCallAt?.add(at); continue; }
         groups = r; defs = r[0]?.defs;

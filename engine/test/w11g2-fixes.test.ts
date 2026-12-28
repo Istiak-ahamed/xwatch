@@ -32,3 +32,26 @@ test("W11G-2 (a): Python: a local class of the same name as an import never hide
   await t.test("constant argument", () => assert.deepEqual(at(mapFiles([req(), init, pyPinger, pyView("try:\n    from app.pinger import Pinger\nexcept ImportError:\n    class Pinger:\n        pass", `Pinger("x")`)])), QUIET));
   await t.test("declared library import", () => assert.deepEqual(at(mapFiles([req("flask\nlibping\n"), init, pyView("try:\n    from libping import Pinger\nexcept ImportError:\n    class Pinger:\n        pass")])), QUIET));
 });
+
+/* ---------------- (b) AUTO-SEC 2: after `new`, a PHP class wins over a function / method of the same folded name ---------------- */
+const comp = (extra: Record<string, unknown> = {}): F => ({ path: "composer.json", text: JSON.stringify({ require: { "laravel/framework": "^11.0" }, ...extra }) });
+const PSR4 = { autoload: { "psr-4": { "App\\": "app/" } } };
+const phpRoute = (call: string, extra = ""): F => ({ path: "routes/web.php", text: `<?php\nuse Illuminate\\Support\\Facades\\Route;\nuse Illuminate\\Http\\Request;\nrequire_once __DIR__ . '/../app/Pinger.php';\n${extra}\nRoute::get('/x', function (Request $request) {\n    $h = $request->query('h');\n    return ${call};\n});\n` });
+const pingerPhp = (src: string): F => ({ path: "app/Pinger.php", text: `<?php\n${src}\n` });
+const CLS = `class Pinger {\n  public function __construct($h) { system("ping " . $h); }\n}`;
+test("W11G-2 (b): PHP: `new Pinger($h)` follows the class constructor, never a same-named function or method (it was silent)", async (t) => {
+  const c = comp(PSR4);
+  await t.test("baseline: cross-file class only", () => assert.deepEqual(at(mapFiles([c, phpRoute("(new Pinger($h))"), pingerPhp(CLS)])), HIT));
+  await t.test("cross-file + method pinger($x)", () => assert.deepEqual(at(mapFiles([c, phpRoute("(new Pinger($h))"), pingerPhp(`${CLS}\nclass Util {\n  public function pinger($x) { return 1; }\n}`)])), HIT));
+  await t.test("cross-file + function pinger($x)", () => assert.deepEqual(at(mapFiles([c, phpRoute("(new Pinger($h))"), pingerPhp(`${CLS}\nfunction pinger($x) { return 1; }`)])), HIT));
+  await t.test("same-file + method pinger($x)", () => assert.deepEqual(at(mapFiles([c, phpRoute("(new Pinger($h))", `${CLS}\nclass Util {\n  public function pinger($x) { return 1; }\n}`), pingerPhp("")])), HIT));
+  await t.test("same-file + function PINGER($x)", () => assert.deepEqual(at(mapFiles([c, phpRoute("(new Pinger($h))", `${CLS}\nfunction PINGER($x) { return 1; }`), pingerPhp("")])), HIT));
+  await t.test("qualified new + function pinger($x)", () => assert.deepEqual(at(mapFiles([c, phpRoute("(new \\App\\Pinger($h))"), pingerPhp(`${CLS}\nfunction pinger($x) { return 1; }`)])), HIT));
+  // a same-file harmless function, the class in another file
+  await t.test("function here, class there", () => assert.deepEqual(at(mapFiles([c, phpRoute("(new Pinger($h))", `function pinger($x) { return 1; }`), pingerPhp(CLS)])), HIT));
+  // a plain call still goes to the function (no `new`): the harmless function is followed, the class ctor is not
+  await t.test("plain call -> function", () => assert.deepEqual(at(mapFiles([c, phpRoute("pinger($h)", `${CLS}\nfunction pinger($x) { return 1; }`), pingerPhp("")])), QUIET));
+  // quiet twins: a constant argument
+  await t.test("cross-file constant", () => assert.deepEqual(at(mapFiles([c, phpRoute("(new Pinger('x'))"), pingerPhp(`${CLS}\nfunction pinger($x) { return 1; }`)])), QUIET));
+  await t.test("same-file constant", () => assert.deepEqual(at(mapFiles([c, phpRoute("(new Pinger('x'))", `${CLS}\nfunction PINGER($x) { return 1; }`), pingerPhp("")])), QUIET));
+});
