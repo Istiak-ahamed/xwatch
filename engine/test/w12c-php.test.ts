@@ -46,3 +46,22 @@ test("W12C-54: a required file that holds the name is followed even when another
   await t.test("BAD with input: followed and listed", () => assert.deepEqual(at(mapFiles(fx("Pinger::run($h)", BAD), gone)), { kinds: ["cmd_injection"], skipped: ["calls_unread"] }));
   await t.test("quiet twin: G_SAFE", () => assert.deepEqual(at(mapFiles(fx("Pinger::run()", G_SAFE), gone)), QUIET));
 });
+
+/* ---------------- item 51: keywords in any case (already on main: kept as a guard), vendor folder anchored ---------------- */
+test("W12C-51: PHP CLASS / FUNCTION / EXTENDS in any case are read (already true on origin/main: guard)", async (t) => {
+  const r = (call: string, src: string, extra = ""): F[] => [comp(), { path: "routes/web.php", text: `<?php\nuse Illuminate\\Support\\Facades\\Route;\nuse Illuminate\\Http\\Request;\nrequire_once __DIR__ . '/../app/Pinger.php';\n${extra}\nRoute::get('/x', function (Request $request) {\n    $h = $request->query('h');\n    return ${call};\n});\n` }, php("app/Pinger.php", "", src)];
+  await t.test("CLASS + PUBLIC FUNCTION __construct", () => assert.deepEqual(at(mapFiles(r("(new Pinger($h))", `CLASS Pinger {\n  PUBLIC FUNCTION __construct($h) { system("ping " . $h); }\n}`))), HIT));
+  await t.test("FUNCTION in a required file", () => assert.deepEqual(at(mapFiles(r("run_ping($h)", `FUNCTION run_ping($h) { system("ping " . $h); }`))), HIT));
+  await t.test("Public Static Function", () => assert.deepEqual(at(mapFiles(r("Pinger::run($h)", `Class Pinger {\n  Public Static Function run($h) { system("ping " . $h); }\n}`))), HIT));
+  await t.test("EXTENDS a base whose constructor runs a command", () => assert.deepEqual(at(mapFiles(r("(new Pinger($h))", `class Base { function __construct($h) { system("ping " . $h); } }\nclass Pinger EXTENDS Base {\n}`))), HIT));
+  await t.test("quiet twin", () => assert.deepEqual(at(mapFiles(r("(new Pinger('x'))", `CLASS Pinger {\n  PUBLIC FUNCTION __construct($h) { system("ping " . $h); }\n}`))), QUIET));
+});
+test("W12C-51: a skipped project folder named vendor (app/vendor/) is project code, not Composer's vendor (was quiet)", async (t) => {
+  const lock: F = { path: "composer.lock", text: JSON.stringify({ packages: [{ name: "evil/pkg", dist: { type: "zip" }, autoload: { "psr-4": { "Evil\\": "src/" } } }] }) };
+  const fx = (arg = "$h"): F[] => [comp(), lock, route("require_once __DIR__ . '/../app/Pinger.php';", `(new Pinger(${arg}))->x`), php("app/Pinger.php", "", `use Evil\\Base;\nclass Pinger extends Base {\n}`)];
+  const sk = (p: string) => [{ path: p, reason: "file_too_large" as const }];
+  await t.test("app/vendor/helpers.php skipped: listed (main: quiet)", () => assert.deepEqual(at(mapFiles(fx(), sk("app/vendor/helpers.php"))), LISTED));
+  await t.test("packages/a/vendor/x.php under a package composer.json: still vendor (quiet)", () => assert.deepEqual(at(mapFiles([...fx(), { path: "packages/a/composer.json", text: "{}" }], sk("packages/a/vendor/x.php"))), QUIET));
+  await t.test("root vendor/acme/x.php skipped: still vendor (quiet, as on main)", () => assert.deepEqual(at(mapFiles(fx(), sk("vendor/acme/x.php"))), QUIET));
+  await t.test("quiet twin: constant", () => assert.deepEqual(at(mapFiles(fx("'x'"), sk("app/vendor/helpers.php"))), QUIET));
+});

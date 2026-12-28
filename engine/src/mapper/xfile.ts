@@ -713,24 +713,40 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
    *  composer.json that could not be read (skipped, past the work budget, unparsable): its map is unknown */
   let phpNsInfo: { project: PfxTrie; lib: PfxTrie; vendors: Set<string>; partial: boolean; unscanned: Set<string>; skippedOwn: boolean; psr: PsrEntry[]; files: string[]; psrBroken: boolean; classmap: boolean } | null = null;
   const pfx = (k: string) => { const t = k.replace(/^\\+/, "").toLowerCase(); return t && !t.endsWith("\\") ? `${t}\\` : t; };
+  /** W12C (list 51, REVIEW-XW-PR45 LOW): Composer's vendor folder, anchored: `<folder of a composer.json>/vendor/` plus the
+   *  root `vendor/` (a subset of main's `(^|/)vendor/`: never quieter; `config.vendor-dir` is not read, so such a folder is
+   *  still project code, as on main). A project folder named vendor anywhere else (`app/vendor/helpers.php`) is
+   *  project code: skipped, it voids the lock prefixes and lists, as any other project file. Was quiet */
+  let vendorRoots: string[] | null = null;
+  const isVendor = (p: string): boolean => {
+    if (!vendorRoots) {
+      const roots = new Set<string>(["vendor/"]);
+      for (const c of paths) if (c === "composer.json" || c.endsWith("/composer.json")) {
+        const d = c === "composer.json" ? "" : `${c.slice(0, c.lastIndexOf("/"))}/`;
+        roots.add(`${d}vendor/`);
+      }
+      vendorRoots = [...roots];
+    }
+    return vendorRoots.some((r) => p.startsWith(r));
+  };
   const phpNs = () => {
     if (phpNsInfo) return phpNsInfo;
     // XW39B (review XW39 2, 3): `unscanned` holds the lower-case basenames of project .php files whose `namespace` line was
     // never read (skipped by the reader, past the cap or the budget, unreadable)
-    const info = (phpNsInfo = { project: new PfxTrie(), lib: new PfxTrie(), vendors: new Set<string>(), partial: truncated, unscanned: new Set<string>(), skippedOwn: truncated, psr: [] as PsrEntry[], files: [] as string[], classmap: false, psrBroken: skippedPaths.some((p) => /(^|\/)composer\.json$/.test(p) && !/(^|\/)vendor\//.test(p)) });
+    const info = (phpNsInfo = { project: new PfxTrie(), lib: new PfxTrie(), vendors: new Set<string>(), partial: truncated, unscanned: new Set<string>(), skippedOwn: truncated, psr: [] as PsrEntry[], files: [] as string[], classmap: false, psrBroken: skippedPaths.some((p) => /(^|\/)composer\.json$/.test(p) && !isVendor(p)) });
     // W11G (list item 14, decided): a project .php file the reader never read (outside vendor/) may declare any
     // namespace under any file name (`lib/helpers.php` holding `namespace Evil; class Base`): composer.lock prefixes then
     // carry no weight. Files the namespace scan passed over for its cap or budget keep the basename rule (their text
     // exists; voiding the lock for every app over the scan cap would list every framework base)
     // W11G-2 (c) (AUTO-SEC 3): a truncated listing certainly hides project files: the same rule (`skippedOwn: truncated`,
     // like item 15's Python rule for declared requirements). Was quiet
-    for (const p of skippedPaths) if (p.endsWith(".php")) { info.partial = true; info.unscanned.add(baseOf(p).toLowerCase()); if (!/(^|\/)vendor\//.test(p)) info.skippedOwn = true; }
+    for (const p of skippedPaths) if (p.endsWith(".php")) { info.partial = true; info.unscanned.add(baseOf(p).toLowerCase()); if (!isVendor(p)) info.skippedOwn = true; }
     const keys = (sec: unknown, out: PfxTrie) => { for (const kind of ["psr-4", "psr-0"]) { const o = (sec as Record<string, unknown> | null | undefined)?.[kind]; if (o && typeof o === "object") for (const k of Object.keys(o)) { const t = pfx(k); if (t) out.add(t); } } };
     // W11G-3 (c) (list item 8): the `namespace` scan has its own file and byte counters (MAX_XFILES / MAX_XBYTES): it no
     // longer spends the linker's work budget, so a big repo's later cross-file reads are not over_budget for it
     let n = 0, nsBytes = 0;
     for (const p of paths) {
-      if (/(^|\/)vendor\//.test(p)) continue;
+      if (isVendor(p)) continue;
       if (p === "composer.json" || p.endsWith("/composer.json")) {
         // XW39C (review PR42 M3): each composer file's text is charged to the work budget; a composer.json past it may
         // hold project namespaces: the project list is then partial (no vendor heuristics)
