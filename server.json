@@ -28,5 +28,28 @@
         }
       ]
     }
+  ],
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://console.xtarwall.com/api/v1/mcp",
+      "headers": [
+        {
+          "name": "Authorization",
+          "description": "Your Xtarwall API key, sent as a bearer token. Create one in the console under Members, API keys (owner or admin).",
+          "value": "Bearer {api_key}",
+          "isRequired": true,
+          "isSecret": true,
+          "variables": {
+            "api_key": {
+              "description": "Xtarwall API key, shown once when you create it. The hosted MCP is read-only: no tool starts a check or spends credits.",
+              "isRequired": true,
+              "isSecret": true,
+              "format": "string"
+            }
+          }
+        }
+      ]
+    }
   ]
 }
