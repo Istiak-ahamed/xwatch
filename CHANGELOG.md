@@ -5,8 +5,11 @@
 - PHP: a name written in another case than its `use` or than the declaration in a required / included file (PHP names
   are case-insensitive: `RUN_PING()` next to `function run_ping`, `new pinger()` next to `class Pinger`) is listed
   (calls_unread) for a zero-argument call and when its arguments carry input, never quiet (XWATCH list 56, item 52).
-  A constant argument stays quiet, names are never folded to follow a target, and past the work budget the call is
-  over_budget as before. Each pool file's lower-cased name index is built once and charged to the budget.
+  A constant argument stays quiet only when the declaration found in another case is proved not to read the request
+  (one that reads `$_GET` itself is listed). Same-file names, method names (`Pinger::RUN()`), traits, enums and a name
+  whose only exact match is of the other kind (`new pinger()` next to `function pinger` and `class Pinger`) are covered
+  too. Names are never folded to follow a target, and past the work budget the call is over_budget as before. The
+  case-only search runs on its own budget, so a large required pool never makes a later exact helper quiet.
 - Python: an `__init__` that calls `super().__init__(...)` (or `super(C, self).__init__(...)`) runs the base's constructor,
   in the same file or another project file; `__new__` and a dataclass's `__post_init__` run on construction like
   `__init__` (XWATCH list 56, review LOWs, quiet before). The call is followed, and also listed when it carries input

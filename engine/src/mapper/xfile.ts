@@ -1344,6 +1344,12 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
         // listed, even for a zero-argument call. The name is never folded to follow a target (REVIEW-XW-PR45-R2)
         // W13A-2 (AUTO-SEC-W13A 2): an "unresolved" name too (a case variant makes it listed even for a zero-argument call)
         if ((v === undefined || v === "unresolved") && lang === "php" && ns === undefined) { const pc = poolCase(name, kind); if (pc === "case_only" || (pc === "over_budget" && v === undefined)) v = pc; }
+        // W13A-F (REVIEW-XW-PR51 A2): targets of which none declares the name in the asked kind (`new pinger()` next to a
+        // required `function pinger` and a `class Pinger`): a case variant of that kind makes the call listed (targets still
+        // followed: they are exact names, of the wrong kind)
+        else if (Array.isArray(v) && v.length && (v.unres === undefined || v.unres === "unresolved") && lang === "php" && ns === undefined && v.every((t) => t.name === name)) {
+          if (poolCase(name, kind, v) === "case_only") v = Object.assign([...v], { unres: "case_only" as XMiss });
+        }
         cache.set(k, v);
         return v;
       };
@@ -1351,44 +1357,61 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
        *  case, by kind (a class-like name for `new` / `X::`, a top-level function for a plain call)? Each pool file's
        *  lower-cased name index is built once (caseIx, charged to work); the walk is the pool's (depth 6, 256 files). A spent
        *  budget answers "over_budget" (listed when the call carries input, as main), a case variant "case_only" */
-      const poolCase = (name: string, kind?: "class"): "case_only" | "over_budget" | undefined => {
+      /** W13A-F (A4): per name + kind, the files a case-only match was found in (sinks reads them for a constant-argument call) */
+      const caseDefs = new Map<string, HelperFile[]>();
+      const noteCase = (name: string, kind: "class" | undefined, f: HelperFile) => { const k = `${kind ?? ""}\0${name}`; let e = caseDefs.get(k); if (!e) caseDefs.set(k, (e = [])); if (!e.includes(f)) e.push(f); };
+      hf.caseDefs = (name: string, kind?: "class") => caseDefs.get(`${kind ?? ""}\0${name}`);
+      const poolCase = (name: string, kind?: "class", targets?: { file: HelperFile; name: string }[]): "case_only" | "over_budget" | undefined => {
         // W13A-F (REVIEW-XW-PR51 A3, HIGH): a built-in name cannot be redeclared in another case (no walk), and the walk runs on
         // its own scan-level budget (pcWork) with the shared work / file / byte counters restored after it, as the autoload
         // `files` search does (afWork): it never makes a later exact lookup over_budget (a zero-arg helper there went quiet)
-        if (kind === "class" ? isBuiltinClass(lang, name) : isBuiltin(lang, name)) return undefined;
+        // (an unqualified class in a namespaced file is never a built-in: phpLibBase); a spent shared budget stays over_budget
+        if (!(kind === "class" && get().phpNamespaced) && (kind === "class" ? isBuiltinClass(lang, name) : isBuiltin(lang, name))) return undefined;
+        if (work < 0) return "over_budget";
         const w0 = work, f0 = files, b0 = bytes;
         work = pcWork;
-        try { return poolCaseWalk(name, kind); } finally { pcWork = work; work = w0; files = f0; bytes = b0; }
+        try {
+          // A2: a target that declares the name in the asked kind answers the call (no case question); read on pcWork
+          if (targets?.some((t) => { const d = phpDecl(t.file); return kind === "class" ? d.classes.has(t.name) : d.fns.has(t.name); })) return undefined;
+          return poolCaseWalk(name, kind);
+        } finally { pcWork = work; work = w0; files = f0; bytes = b0; }
       };
       const poolCaseWalk = (name: string, kind?: "class"): "case_only" | "over_budget" | undefined => {
         const l = get(), low = name.toLowerCase(), seen = new Set<string>([path]);
-        let q = [...l.star, ...l.siblings];
+        let q = [...l.star, ...l.siblings], found = false;
+        const index = (f: HelperFile) => {
+          let ci = caseIx.get(f);
+          if (!ci) {
+            work -= f.masked.length;
+            ci = { cls: new Map(), fn: new Map() };
+            const put = (m: Map<string, Set<string>>, x: string) => { const k = x.toLowerCase(); let e = m.get(k); if (!e) m.set(k, (e = new Set())); e.add(x); };
+            for (const x of phpDecl(f).classes) put(ci.cls, x);
+            for (const x of declaredNames(f.masked, lang)) put(ci.cls, x);
+            for (const x of phpDecl(f).fns) put(ci.fn, x);
+            caseIx.set(f, ci);
+          }
+          const hit = (kind === "class" ? ci.cls : ci.fn).get(low);
+          return !!hit && [...hit].some((x) => x !== name);
+        };
+        // W13A-F (REVIEW-XW-PR51 A5): the file's own declarations first (`RUN_PING()` next to a same-file `function run_ping`;
+        // an exact same-file name never gets here: the index answers it)
+        if (!hf.blind && index(hf)) { found = true; noteCase(name, kind, hf); }
         for (let d = 0, n = 0; q.length && d <= 6; d++) {
           const next: string[] = [];
           for (const p of q) {
             if (seen.has(p)) continue;
             seen.add(p);
-            if (++n > 256 || --work < 0) return "over_budget";
+            if (++n > 256 || --work < 0) return found ? "case_only" : "over_budget";
             const f = open(p, lang);
             if (typeof f === "string") continue;
-            let ci = caseIx.get(f);
-            if (!ci) {
-              work -= f.masked.length;
-              ci = { cls: new Map(), fn: new Map() };
-              const put = (m: Map<string, Set<string>>, x: string) => { const k = x.toLowerCase(); let e = m.get(k); if (!e) m.set(k, (e = new Set())); e.add(x); };
-              for (const x of declaredNames(f.masked, lang)) put(ci.cls, x);
-              for (const x of phpFunctions(f.masked)) put(ci.fn, x);
-              caseIx.set(f, ci);
-            }
-            const hit = (kind === "class" ? ci.cls : ci.fn).get(low);
-            if (hit && [...hit].some((x) => x !== name)) return "case_only";
-            if (work < 0) return "over_budget";
+            if (index(f)) { found = true; noteCase(name, kind, f); }
+            if (work < 0) return found ? "case_only" : "over_budget";
             const sub = linksOf.get(f)?.();
             if (sub) next.push(...sub.star, ...sub.siblings);
           }
           q = next;
         }
-        return undefined;
+        return found ? "case_only" : undefined;
       };
       /** the files a wildcard / same-package / required file pool reaches that hold `name` */
       const poolFind = (name: string): XLink | undefined => {
@@ -1429,6 +1452,13 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
         // W13A (XWATCH list 56, item 52): found nowhere, the case-only name is "case_only": listed even for a zero-argument
         // call (a helper that reads the request itself was quiet). Names are never folded to follow (REVIEW-XW-PR45-R2)
         if (useCase) {
+          // W13A-F (A4): the class file the `use` names (its exact spelling) is where PHP binds the case variant: kept for
+          // sinks, which lists a constant-argument call when that file reads the request
+          if (kind === "class") {
+            const fq = l.phpUses.get(name.toLowerCase());
+            const t = fq ? phpClassFile(fq, true, false) : null;
+            if (Array.isArray(t)) for (const x of t) { if (--work < 0) break; const f = open(x.path, lang); if (typeof f !== "string") noteCase(name, kind, f); }
+          }
           const pr = poolFind(name);
           // W13A-2 (AUTO-SEC 18): past the work budget the answer stays "over_budget" (listed when the call carries input)
           return pr === "over_budget" || (Array.isArray(pr) && pr.length) ? pr : work < 0 ? "over_budget" : "case_only";

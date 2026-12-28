@@ -1171,6 +1171,8 @@ export interface HelperFile {
   /** W11G-3: `kind` "class" asks for a class (a PHP name after `new`, before `::`, a base class): PHP keeps classes and
    *  functions apart, so a class bound by `use App\\Pinger;` never answers a plain call */
   link?: (name: string, ns?: string, kind?: "class") => XLink | undefined;
+  /** W13A-F (REVIEW-XW-PR51 A4): the files where a PHP name matched only in another case (set when link answered "case_only") */
+  caseDefs?: (name: string, kind?: "class") => HelperFile[] | undefined;
   nsNames?: ReadonlySet<string>;
   /** XW37B: a base class this file names that is library code (a built-in, an *Error / *Exception, a library import) */
   libBase?: (name: string, ns?: string) => boolean;
@@ -2315,11 +2317,15 @@ function followHelpers(own: { res: SinkResult; ctx: HandlerCtx }, code: string, 
   const reads = (d: HelperDef, hCode: string, hMasked: string) => (d.reads ??= readsRequest(hCode, hMasked, R, lang));
   const namesHelper = (t: string, sc: Scope) => { for (const m of t.matchAll(/[A-Za-z_$][\w$]*([!?])?/g)) if (sc.ix.byName.has(m[0]) || (m[1] && sc.ix.byName.has(m[0].slice(0, -1))) || sc.file.link?.(m[0]) !== undefined) return true; return false; };
   /** XW33: a call into another file that cannot be followed: listed when it carries input */
-  const notFollowed = (r: XMiss, ctx: HandlerCtx, bodyCode: string, bodyMasked: string, open: number, end: number) => {
+  /** W13A-F (A4): does a file where the case-only name was found read the request itself (a blind file may) */
+  const caseReads = (fs: readonly HelperFile[] | undefined) => !!fs?.some((f) => f.blind || readsRequest(f.code, f.masked, R, lang));
+  const notFollowed = (r: XMiss, ctx: HandlerCtx, bodyCode: string, bodyMasked: string, open: number, end: number, rd?: () => boolean) => {
     const e = end > open ? end : Math.min(bodyMasked.length, open + 4000);
     // W13A-2 (list 56): a case-only name is listed for a ZERO-argument call (a helper that reads the request itself); with
-    // arguments it is listed when they carry input, like "unresolved" (a constant argument stays quiet: W11G-3 twin)
-    if (r === "case_only") { if (!(end > open ? bodyMasked.slice(open + 1, end) : "").trim()) { unread = true; return; } r = "unresolved"; }
+    // arguments it is listed when they carry input, like "unresolved".
+    // W13A-F (REVIEW-XW-PR51 A4): a constant argument stays quiet ONLY when the declaration found in another case is proved
+    // not to read the request (the W11G-3 twin `run_ping($h)`); one that reads $_GET itself is listed
+    if (r === "case_only") { if (!(end > open ? bodyMasked.slice(open + 1, end) : "").trim() || rd?.()) { unread = true; return; } r = "unresolved"; }
     if (ctx.carries({ code: bodyCode.slice(open, e), masked: bodyMasked.slice(open, e) })) { if (r === "unresolved") unread = true; else over = true; }
   };
   const visit = (bodyCode: string, bodyMasked: string, ctx: HandlerCtx, depth: number, table: Int32Array = ctx.table, sc: Scope = root) => {
@@ -2358,8 +2364,9 @@ function followHelpers(own: { res: SinkResult; ctx: HandlerCtx }, code: string, 
         // only when the name has no import binding (or the import is a library). Was silent
         const imp = sc.file.link?.(m[1], undefined, isNew ? "class" : undefined) !== undefined ? lookup(m[1], sc, undefined, isNew) : undefined;
         const impGroups = Array.isArray(imp) ? imp : [];
-        if (typeof imp === "string") { work -= 1; notFollowed(imp, ctx, bodyCode, bodyMasked, open, table[open]); }
-        else if (imp?.unres) notFollowed(imp.unres, ctx, bodyCode, bodyMasked, open, table[open]); // W12C (list 54)
+        const crd = () => caseReads(sc.file.caseDefs?.(m[1], isNew ? "class" : undefined));
+        if (typeof imp === "string") { work -= 1; notFollowed(imp, ctx, bodyCode, bodyMasked, open, table[open], crd); }
+        else if (imp?.unres) notFollowed(imp.unres, ctx, bodyCode, bodyMasked, open, table[open], crd); // W12C (list 54)
         if (ct === "inert" || !ct) {
           if (!ct) { work -= 1; notFollowed("unresolved", ctx, bodyCode, bodyMasked, open, table[open]); }
           if (!impGroups.length) continue;
@@ -2378,8 +2385,9 @@ function followHelpers(own: { res: SinkResult; ctx: HandlerCtx }, code: string, 
         if (!sc.file.link ||/^(?:self\.|this\s*\.|\$this->|self::|static::|cls\.)/.test(m[0])) continue;
         const r = lookup(m[1], sc, undefined, isNew);
         if (r === undefined) continue;
-        if (typeof r === "string") { const open = m.index! + m[0].length - 1; work -= 1; notFollowed(r, ctx, bodyCode, bodyMasked, open, table[open]); csCallAt?.add(at); continue; }
-        if (r.unres) { const open = m.index! + m[0].length - 1; notFollowed(r.unres, ctx, bodyCode, bodyMasked, open, table[open]); } // W12C (list 54)
+        const crd = () => caseReads(sc.file.caseDefs?.(m[1], isNew ? "class" : undefined));
+        if (typeof r === "string") { const open = m.index! + m[0].length - 1; work -= 1; notFollowed(r, ctx, bodyCode, bodyMasked, open, table[open], crd); csCallAt?.add(at); continue; }
+        if (r.unres) { const open = m.index! + m[0].length - 1; notFollowed(r.unres, ctx, bodyCode, bodyMasked, open, table[open], crd); } // W12C (list 54)
         groups = r; defs = r[0]?.defs;
         if (!defs) continue;
       }
@@ -2447,7 +2455,11 @@ function followHelpers(own: { res: SinkResult; ctx: HandlerCtx }, code: string, 
       if (/^(?:self|static|parent)$/i.test(cls) || NOT_NAME.has(name)) continue;
       const open = m.index! + m[0].length - 1, end = table[open];
       let r: Groups | XMiss | undefined;
-      if (classIndex(sc.file, lang).classes.has(cls)) { const l = ix.byName.get(name); r = l ? [{ defs: l, sc }] : "unresolved"; }
+      /** W13A-F (REVIEW-XW-PR51 A5): the files whose class has the method only in another case (`Pinger::RUN()`) */
+      const mcase: HelperFile[] = [];
+      const lowName = name.toLowerCase();
+      const methodCase = (tix: HelperIndex, f: HelperFile) => { for (const k of tix.byName.keys()) if (k !== name && k.toLowerCase() === lowName) { mcase.push(f); return true; } return false; };
+      if (classIndex(sc.file, lang).classes.has(cls)) { const l = ix.byName.get(name); r = l ? [{ defs: l, sc }] : methodCase(ix, sc.file) ? "case_only" : "unresolved"; }
       else {
         const ln = sc.file.link?.(cls, undefined, "class");
         if (ln === undefined || typeof ln === "string") r = ln;
@@ -2459,6 +2471,7 @@ function followHelpers(own: { res: SinkResult; ctx: HandlerCtx }, code: string, 
           let miss: XMiss | undefined = ln.unres;
           for (const t of ln) {
             const tix = indexOf(t.file, lang), l = tix?.byName.get(name);
+            if (tix && !l && methodCase(tix, t.file)) { miss = "case_only"; continue; }
             if (!tix || !l) { miss ??= "unresolved"; continue; }
             found.push({ defs: l, sc: { file: t.file, ix: tix, x: sc.x + 1 } });
           }
@@ -2469,8 +2482,9 @@ function followHelpers(own: { res: SinkResult; ctx: HandlerCtx }, code: string, 
       if (r === undefined) continue;
       work -= 1 + (end > open ? end - open : Math.min(4000, bodyMasked.length - open));
       if (work < 0) { over = true; return; }
-      if (typeof r === "string") { notFollowed(r, ctx, bodyCode, bodyMasked, open, end); continue; }
-      if (r.unres) notFollowed(r.unres, ctx, bodyCode, bodyMasked, open, end); // W12C (list 54)
+      const crd = () => caseReads(mcase.length ? mcase : sc.file.caseDefs?.(cls, "class"));
+      if (typeof r === "string") { notFollowed(r, ctx, bodyCode, bodyMasked, open, end, crd); continue; }
+      if (r.unres) notFollowed(r.unres, ctx, bodyCode, bodyMasked, open, end, crd); // W12C (list 54)
       const args = end > open ? callArgs(bodyCode, bodyMasked, open, table) : null;
       if (!args) { notFollowed("over_budget", ctx, bodyCode, bodyMasked, open, end); continue; }
       for (const g of r) if (site(g.defs, args, ctx, depth, g.sc)) return;

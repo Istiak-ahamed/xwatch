@@ -34,3 +34,45 @@ export const bigPool = (n: number, size: number): F[] => {
 test("W13A-F A3 (HIGH): ~12 MB of required PHP no longer starves a later exact zero-arg helper (main HIT, f0a3221 QUIET)", () => {
   assert.deepEqual(at(mapFiles(bigPool(20, 600_000))), HIT);
 });
+
+const G = `class Pinger {\n  public static function run() { system("ping " . $_GET['h']); }\n  public function __construct() { system("ping " . $_GET['h']); }\n}`;
+const FG = (n: string) => `function ${n}() { system("ping " . $_GET['h']); }`;
+const FA = (n: string) => `function ${n}($a) { system("ping " . $_GET['h']); }`;
+const FB = (n: string) => `function ${n}($h) { system("ping " . $h); }`;
+const GA = `class Pinger {\n  public function __construct($a) { system("ping " . $_GET['h']); }\n}`;
+const REQ2 = "require_once __DIR__ . '/../lib/a.php';\nrequire_once __DIR__ . '/../lib/Pinger.php';";
+
+test("W13A-F A2: `new pinger()` next to a required `function pinger` and a required `class Pinger` is listed (was quiet)", () => {
+  assert.deepEqual(at(mapFiles([comp, route(REQ2, "(new pinger())"), php("lib/a.php", "", "function pinger() { return 1; }"), php("lib/Pinger.php", "", G)])), LISTED);
+  // both declarations in one file
+  assert.deepEqual(at(mapFiles([comp, route(RQH, "(new pinger())"), php("lib/h.php", "", `function pinger() { return 1; }\n${G}`)])), LISTED);
+  // the exact twin is still followed
+  assert.deepEqual(at(mapFiles([comp, route(REQ2, "(new Pinger())"), php("lib/a.php", "", "function pinger() { return 1; }"), php("lib/Pinger.php", "", G)])), HIT);
+});
+
+test("W13A-F A5: same-file and method-name case variants are listed (were quiet); exact twins still followed", () => {
+  // same-file class, other case
+  assert.deepEqual(at(mapFiles([comp, route("", "PINGER::run()", G)])), LISTED);
+  assert.deepEqual(at(mapFiles([comp, route("", "Pinger::run()", G)])), HIT);
+  // method name in another case, same file and across files
+  assert.deepEqual(at(mapFiles([comp, route("", "Pinger::RUN()", G)])), LISTED);
+  assert.deepEqual(at(mapFiles([comp, route("require_once __DIR__ . '/../lib/Pinger.php';", "Pinger::RUN()"), php("lib/Pinger.php", "", G)])), LISTED);
+  // same-file function, other case
+  assert.deepEqual(at(mapFiles([comp, route("", "RUN_PING()", FG("run_ping"))])), LISTED);
+  assert.deepEqual(at(mapFiles([comp, route("", "run_ping()", FG("run_ping"))])), HIT);
+});
+
+test("W13A-F A4: a case-only call with a constant argument is listed when the found declaration reads the request", () => {
+  assert.deepEqual(at(mapFiles([comp, route(RQH, "RUN_PING('x')"), php("lib/h.php", "", FA("run_ping"))])), LISTED);
+  assert.deepEqual(at(mapFiles([comp, route("use App\\Pinger;", "(new pinger('x'))"), php("app/Pinger.php", "App", GA)])), LISTED);
+  // the W11G-3 twin: a helper that only uses its argument stays quiet with a constant argument
+  assert.deepEqual(at(mapFiles([comp, route(RQH, "RUN_PING('x')"), php("lib/h.php", "", FB("run_ping"))])), QUIET);
+  assert.deepEqual(at(mapFiles([comp, route(RQH, "run_ping('x')"), php("lib/h.php", "", FA("run_ping"))])), HIT);
+});
+
+test("W13A-F A1 (LOW): a case variant of a trait, an enum or a `class\\nName` declaration is listed too (was quiet)", () => {
+  const REQ = "require_once __DIR__ . '/../lib/Pinger.php';";
+  assert.deepEqual(at(mapFiles([comp, route(REQ, "(new pinger())"), php("lib/Pinger.php", "", G.replace("class Pinger", "class\nPinger"))])), LISTED);
+  assert.deepEqual(at(mapFiles([comp, route(REQ, "PINGER::run()"), php("lib/Pinger.php", "", G.replace("class Pinger", "trait Pinger"))])), LISTED);
+  assert.deepEqual(at(mapFiles([comp, route(REQ, "PINGER::run()"), php("lib/Pinger.php", "", G.replace("class Pinger", "enum Pinger"))])), LISTED);
+});
