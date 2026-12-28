@@ -24,7 +24,7 @@
 import { builtinModules } from "node:module";
 import { definesName, type HelperFile, type SinkLang, type XLink, type XMiss } from "./sinks.ts";
 import { PHP_BUILTIN_CLASSES } from "./php-builtins.gen.ts";
-import { cutComment, isBuiltin, manifestLines, PY_STDLIB } from "./builtins.ts";
+import { cutComment, isBuiltin, isExactPhpBuiltin, manifestLines, PY_STDLIB } from "./builtins.ts";
 import { prepareCs } from "./lang/dotnet/source.ts";
 import { composerVendorRoots, hasVendorSegment, inVendorRoots } from "./vendor.ts";
 
@@ -1234,7 +1234,6 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
    *  follower decides (a type is inert, a value is listed) */
   const declCache = new WeakMap<HelperFile, Set<string>>();
   /** W13A-2 (AUTO-SEC-W13A 3): per pool file, lower-cased class-like and top-level function names -> their exact spellings */
-  const caseIx = new WeakMap<HelperFile, { cls: Map<string, Set<string>>; fn: Map<string, Set<string>> }>();
   const declares = (f: HelperFile, name: string, lang?: SinkLang): boolean => {
     let set = declCache.get(f);
     if (!set) { work -= f.masked.length; declCache.set(f, (set = declaredNames(f.masked, lang))); }
@@ -1355,23 +1354,35 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
       };
       /** W13A-2 (list 56, AUTO-SEC-W13A 1 + 3): does a file the required / included pool reaches declare `name` only in another
        *  case, by kind (a class-like name for `new` / `X::`, a top-level function for a plain call)? Each pool file's
-       *  lower-cased name index is built once (caseIx, charged to work); the walk is the pool's (depth 6, 256 files). A spent
-       *  budget answers "over_budget" (listed when the call carries input, as main), a case variant "case_only" */
-      /** W13A-F (A4): per name + kind, the files a case-only match was found in (sinks reads them for a constant-argument call) */
+       *  lower-cased declarations are read once per pool (poolWalk); the walk is the pool's (depth 6, 256 files). A spent
+       *  shared budget answers "over_budget" (listed when the call carries input, as main), a case variant or a walk cut
+       *  short "case_only" (W13A-F2 A7) */
+      /** W13A-F (A4): per name + kind, the files a case-only match was found in (sinks reads them for a constant-argument call).
+       *  W13A-F2 (AUTO-SEC-W13A A8 / A10): a name + kind whose search did not complete (the pool walk cut short, a `use`d
+       *  class file that cannot be placed or read, a spent budget) is in caseBad: caseDefs answers undefined for it, which
+       *  sinks reads as "may read the request" (listed), never as proof */
       const caseDefs = new Map<string, HelperFile[]>();
+      const caseBad = new Set<string>();
       const noteCase = (name: string, kind: "class" | undefined, f: HelperFile) => { const k = `${kind ?? ""}\0${name}`; let e = caseDefs.get(k); if (!e) caseDefs.set(k, (e = [])); if (!e.includes(f)) e.push(f); };
-      hf.caseDefs = (name: string, kind?: "class") => caseDefs.get(`${kind ?? ""}\0${name}`);
+      hf.caseDefs = (name: string, kind?: "class") => { const k = `${kind ?? ""}\0${name}`; return caseBad.has(k) ? undefined : caseDefs.get(k); };
       const poolCase = (name: string, kind?: "class", targets?: { file: HelperFile; name: string }[]): "case_only" | "over_budget" | undefined => {
-        // W13A-F (REVIEW-XW-PR51 A3, HIGH): a built-in name cannot be redeclared in another case (no walk), and the walk runs on
-        // its own scan-level budget (pcWork) with the shared work / file / byte counters restored after it, as the autoload
-        // `files` search does (afWork): it never makes a later exact lookup over_budget (a zero-arg helper there went quiet)
-        // (an unqualified class in a namespaced file is never a built-in: phpLibBase); a spent shared budget stays over_budget
-        if (!(kind === "class" && get().phpNamespaced) && (kind === "class" ? isBuiltinClass(lang, name) : isBuiltin(lang, name))) return undefined;
+        // W13A-F (REVIEW-XW-PR51 A3, HIGH): the walk runs on its own scan-level budget (pcWork) with the shared work / file /
+        // byte counters restored after it, as the autoload `files` search does (afWork); a spent shared budget stays over_budget.
+        // W13A-F2 (AUTO-SEC-W13A A6): no walk only for a name PHP owns exactly (never an extension prefix: `mb_run_ping`
+        // is a project name) and only in a file with no namespace (in a namespaced file `STRLEN()` / `new datetime()` may
+        // be the namespace's own function or class, declared in any case)
+        if (!get().phpNamespaced && (kind === "class" ? isBuiltinClass(lang, name) : isExactPhpBuiltin(name))) return undefined;
         if (work < 0) return "over_budget";
         return onCaseBudget(() => {
           // A2: a target that declares the name in the asked kind answers the call (no case question); read on pcWork
           if (targets?.some((t) => { const d = phpDecl(t.file); return kind === "class" ? d.classes.has(t.name) : d.fns.has(t.name); })) return undefined;
-          return poolCaseWalk(name, kind);
+          const w = poolWalk(), low = name.toLowerCase();
+          let found = false;
+          for (const [x, fs] of (kind === "class" ? w.cls : w.fn).get(low) ?? []) if (x !== name) { found = true; for (const f of fs) noteCase(name, kind, f); }
+          // W13A-F2 (AUTO-SEC-W13A A7): a walk cut short (past 256 files, deeper than 6 levels, a spent budget) proves
+          // nothing: fail CLOSED, listed even for a zero-argument call, and a found variant is not proof either (A8)
+          if (w.incomplete) { caseBad.add(`${kind ?? ""}\0${name}`); return "case_only"; }
+          return found ? "case_only" : undefined;
         });
       };
       /** W13A-F (A3): run `fn` on the case-only budget (pcWork); the shared work / file / byte counters are restored after it */
@@ -1380,43 +1391,42 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
         work = pcWork;
         try { return fn(); } finally { pcWork = work; work = w0; files = f0; bytes = b0; }
       };
-      const poolCaseWalk = (name: string, kind?: "class"): "case_only" | "over_budget" | undefined => {
-        const l = get(), low = name.toLowerCase(), seen = new Set<string>([path]);
-        let q = [...l.star, ...l.siblings], found = false;
-        const index = (f: HelperFile) => {
-          let ci = caseIx.get(f);
-          if (!ci) {
-            // built from phpDecl (class / trait / interface / enum, newline-separated too: A1, and top-level functions), whose
-            // one read of the file is the only byte charge (none when the exact search already read it)
-            const d = phpDecl(f);
-            ci = { cls: new Map(), fn: new Map() };
-            const put = (m: Map<string, Set<string>>, x: string) => { const k = x.toLowerCase(); let e = m.get(k); if (!e) m.set(k, (e = new Set())); e.add(x); };
-            for (const x of d.classes) put(ci.cls, x);
-            for (const x of d.fns) put(ci.fn, x);
-            caseIx.set(f, ci);
-          }
-          const hit = (kind === "class" ? ci.cls : ci.fn).get(low);
-          return !!hit && [...hit].some((x) => x !== name);
-        };
-        // W13A-F (REVIEW-XW-PR51 A5): the file's own declarations first (`RUN_PING()` next to a same-file `function run_ping`;
-        // an exact same-file name never gets here: the index answers it)
-        if (!hf.blind && index(hf)) { found = true; noteCase(name, kind, hf); }
-        for (let d = 0, n = 0; q.length && d <= 6; d++) {
+      /** W13A-2 (list 56, AUTO-SEC-W13A 1 + 3): the declarations of every file the required / included pool reaches (and
+       *  the file's own: W13A-F A5), lower-cased by kind (class / trait / interface / enum, newline-separated too: A1, and
+       *  top-level functions), built from phpDecl (its one read of each file is the only byte charge).
+       *  W13A-F2 (AUTO-SEC-W13A A9 / A7): walked ONCE per file, not once per name (a handler with many distinct names stays
+       *  linear), and `incomplete` when the walk could not see the whole pool */
+      type PoolIx = { cls: Map<string, Map<string, HelperFile[]>>; fn: Map<string, Map<string, HelperFile[]>>; incomplete: boolean };
+      let pw: PoolIx | undefined;
+      const poolWalk = (): PoolIx => {
+        if (pw) return pw;
+        const w: PoolIx = (pw = { cls: new Map(), fn: new Map(), incomplete: false });
+        const put = (m: PoolIx["cls"], x: string, f: HelperFile) => { const k = x.toLowerCase(); let e = m.get(k); if (!e) m.set(k, (e = new Map())); let fs = e.get(x); if (!fs) e.set(x, (fs = [])); if (!fs.includes(f)) fs.push(f); };
+        const add = (f: HelperFile) => { const d = phpDecl(f); for (const x of d.classes) put(w.cls, x, f); for (const x of d.fns) put(w.fn, x, f); };
+        if (!hf.blind) add(hf);
+        const l = get(), seen = new Set<string>([path]);
+        let q = [...l.star, ...l.siblings];
+        for (let d = 0, n = 0; ; d++) {
+          q = q.filter((p) => !seen.has(p));
+          if (!q.length) break;
+          // deeper than 6 levels with files still unseen (a require cycle leaves none): not the whole pool
+          if (d > 6) { w.incomplete = true; break; }
           const next: string[] = [];
           for (const p of q) {
             if (seen.has(p)) continue;
             seen.add(p);
-            if (++n > 256 || --work < 0) return found ? "case_only" : "over_budget";
+            if (++n > 256 || --work < 0) { w.incomplete = true; return w; }
             const f = open(p, lang);
-            if (typeof f === "string") continue;
-            if (index(f)) { found = true; noteCase(name, kind, f); }
-            if (work < 0) return found ? "case_only" : "over_budget";
+            // a file past the scan's file / byte caps may declare the variant: not the whole pool
+            if (typeof f === "string") { if (f === "over_budget") w.incomplete = true; continue; }
+            add(f);
+            if (work < 0) { w.incomplete = true; return w; }
             const sub = linksOf.get(f)?.();
             if (sub) next.push(...sub.star, ...sub.siblings);
           }
           q = next;
         }
-        return found ? "case_only" : undefined;
+        return w;
       };
       /** the files a wildcard / same-package / required file pool reaches that hold `name` */
       const poolFind = (name: string): XLink | undefined => {
@@ -1460,11 +1470,18 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
           // W13A-F (A4): the class file the `use` names (its exact spelling) is where PHP binds the case variant: kept for
           // sinks, which lists a constant-argument call when that file reads the request
           // (read on the case-only budget, never the shared one: A3)
-          if (kind === "class" && work >= 0) onCaseBudget(() => {
-            const fq = l.phpUses.get(name.toLowerCase());
-            const t = fq ? phpClassFile(fq, true, false) : null;
-            if (Array.isArray(t)) for (const x of t) { if (--work < 0) break; const f = open(x.path, lang); if (typeof f !== "string") noteCase(name, kind, f); }
-          });
+          // W13A-F2 (AUTO-SEC-W13A A10): a lookup that does not complete (the class file not placed, unreadable, or the
+          // budget spent) is recorded in caseBad: sinks lists the call, never reads "nothing found" as harmless
+          if (kind === "class") {
+            const bad = () => caseBad.add(`class\0${name}`);
+            if (work < 0) bad();
+            else onCaseBudget(() => {
+              const fq = l.phpUses.get(name.toLowerCase());
+              const t = fq ? phpClassFile(fq, true, false) : null;
+              if (!Array.isArray(t) || !t.length) return bad();
+              for (const x of t) { if (--work < 0) return bad(); const f = open(x.path, lang); if (typeof f === "string") bad(); else noteCase(name, kind, f); }
+            });
+          }
           const pr = poolFind(name);
           // W13A-2 (AUTO-SEC 18): past the work budget the answer stays "over_budget" (listed when the call carries input)
           return pr === "over_budget" || (Array.isArray(pr) && pr.length) ? pr : work < 0 ? "over_budget" : "case_only";

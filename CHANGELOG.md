@@ -10,6 +10,11 @@
   whose only exact match is of the other kind (`new pinger()` next to `function pinger` and `class Pinger`) are covered
   too. Names are never folded to follow a target, and past the work budget the call is over_budget as before. The
   case-only search runs on its own budget, so a large required pool never makes a later exact helper quiet.
+  A case-only search that cannot see the whole required / included pool (deeper than 6 levels, past 256 files or its
+  budget), or a `use`d class file that cannot be placed or read, proves nothing: the call is listed, even with no or
+  constant arguments. Project functions with a PHP-owned prefix (`mb_run_ping`) and, in a namespaced file, exact
+  built-in names are searched too. The pool is read once per file and each declaration file's answer is cached, so
+  thousands of such calls into one large file no longer slow the scan to a crawl.
 - Python: an `__init__` that calls `super().__init__(...)` (or `super(C, self).__init__(...)`) runs the base's constructor,
   in the same file or another project file; `__new__` and a dataclass's `__post_init__` run on construction like
   `__init__` (XWATCH list 56, review LOWs, quiet before). The call is followed, and also listed when it carries input

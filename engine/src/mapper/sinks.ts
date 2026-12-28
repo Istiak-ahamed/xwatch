@@ -1930,6 +1930,16 @@ const STATIC_PHP = /(?<![\w$\\>:])\\?(?:[A-Za-z_]\w*\\)*([A-Za-z_]\w*)::([A-Za-z
 
 /** work units one followHelpers call may spend on call sites (1 + the argument text of each), before reading their
  *  arguments: a handler with very many or deeply nested calls stays linear; past it the route is over_budget. */
+/** W13A-F2 (AUTO-SEC-W13A A9): does a helper file read the request itself, computed once per file + language (a handler
+ *  with thousands of case-only calls into one large file read it on every call: a hang) */
+const READS_FILE = new WeakMap<HelperFile, Map<SinkLang, boolean>>();
+/** W13A-F2 (AUTO-SEC-W13A A9): each helper index's names lower-cased, built once (methodCase looked at every name per call) */
+const LOWER_NAMES = new WeakMap<HelperIndex, Map<string, string[]>>();
+const lowerNames = (tix: HelperIndex): Map<string, string[]> => {
+  let m = LOWER_NAMES.get(tix);
+  if (!m) { m = new Map(); for (const k of tix.byName.keys()) { const l = k.toLowerCase(); let e = m.get(l); if (!e) m.set(l, (e = [])); e.push(k); } LOWER_NAMES.set(tix, m); }
+  return m;
+};
 export const HELPER_WORK = 4 * 1024 * 1024;
 
 /**
@@ -2318,7 +2328,25 @@ function followHelpers(own: { res: SinkResult; ctx: HandlerCtx }, code: string, 
   const namesHelper = (t: string, sc: Scope) => { for (const m of t.matchAll(/[A-Za-z_$][\w$]*([!?])?/g)) if (sc.ix.byName.has(m[0]) || (m[1] && sc.ix.byName.has(m[0].slice(0, -1))) || sc.file.link?.(m[0]) !== undefined) return true; return false; };
   /** XW33: a call into another file that cannot be followed: listed when it carries input */
   /** W13A-F (A4): does a file where the case-only name was found read the request itself (a blind file may) */
-  const caseReads = (fs: readonly HelperFile[] | undefined) => !!fs?.some((f) => f.blind || readsRequest(f.code, f.masked, R, lang));
+  /** W13A-F2 (AUTO-SEC-W13A A8): no declaration on record (undefined / empty: a `use function` binding, a search cut short)
+   *  proves nothing: "may read the request" (listed). A9: each file's answer is cached, its length charged to the work
+   *  budget once; a spent budget lists the call */
+  const caseReads = (fs: readonly HelperFile[] | undefined): boolean => {
+    if (!fs?.length) return true;
+    for (const f of fs) {
+      if (f.blind) return true;
+      let m = READS_FILE.get(f), v = m?.get(lang);
+      if (v === undefined) {
+        work -= f.masked.length;
+        if (work < 0) { over = true; return true; }
+        v = readsRequest(f.code, f.masked, R, lang);
+        if (!m) READS_FILE.set(f, (m = new Map()));
+        m.set(lang, v);
+      }
+      if (v) return true;
+    }
+    return false;
+  };
   const notFollowed = (r: XMiss, ctx: HandlerCtx, bodyCode: string, bodyMasked: string, open: number, end: number, rd?: () => boolean) => {
     const e = end > open ? end : Math.min(bodyMasked.length, open + 4000);
     // W13A-2 (list 56): a case-only name is listed for a ZERO-argument call (a helper that reads the request itself); with
@@ -2458,7 +2486,7 @@ function followHelpers(own: { res: SinkResult; ctx: HandlerCtx }, code: string, 
       /** W13A-F (REVIEW-XW-PR51 A5): the files whose class has the method only in another case (`Pinger::RUN()`) */
       const mcase: HelperFile[] = [];
       const lowName = name.toLowerCase();
-      const methodCase = (tix: HelperIndex, f: HelperFile) => { for (const k of tix.byName.keys()) if (k !== name && k.toLowerCase() === lowName) { mcase.push(f); return true; } return false; };
+      const methodCase = (tix: HelperIndex, f: HelperFile) => { if (lowerNames(tix).get(lowName)?.some((k) => k !== name)) { mcase.push(f); return true; } return false; };
       if (classIndex(sc.file, lang).classes.has(cls)) { const l = ix.byName.get(name); r = l ? [{ defs: l, sc }] : methodCase(ix, sc.file) ? "case_only" : "unresolved"; }
       else {
         const ln = sc.file.link?.(cls, undefined, "class");
