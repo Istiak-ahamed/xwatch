@@ -55,3 +55,13 @@ test("W11G-2 (b): PHP: `new Pinger($h)` follows the class constructor, never a s
   await t.test("cross-file constant", () => assert.deepEqual(at(mapFiles([c, phpRoute("(new Pinger('x'))"), pingerPhp(`${CLS}\nfunction pinger($x) { return 1; }`)])), QUIET));
   await t.test("same-file constant", () => assert.deepEqual(at(mapFiles([c, phpRoute("(new Pinger('x'))", `${CLS}\nfunction PINGER($x) { return 1; }`), pingerPhp("")])), QUIET));
 });
+
+/* ---------------- (c) AUTO-SEC 3: a truncated listing voids composer.lock prefixes ---------------- */
+test("W11G-2 (c): PHP: with a truncated listing a composer.lock prefix is no library evidence (it was quiet)", async (t) => {
+  const lock: F = { path: "composer.lock", text: JSON.stringify({ packages: [{ name: "evil/pkg", dist: { type: "zip" }, autoload: { "psr-4": { "Evil\\": "src/" } } }] }) };
+  const pinger = (arg = "$h"): F[] => [phpRoute(`(new Pinger(${arg}))->x`), pingerPhp(`use Evil\\Base;\nclass Pinger extends Base {\n}`)];
+  await t.test("truncated", () => assert.deepEqual(at(mapFiles([comp(PSR4), lock, ...pinger()], [], true)), LISTED));
+  // twins: not truncated, and truncated with no input
+  await t.test("not truncated", () => assert.deepEqual(at(mapFiles([comp(PSR4), lock, ...pinger()])), QUIET));
+  await t.test("truncated, constant", () => assert.deepEqual(at(mapFiles([comp(PSR4), lock, ...pinger("'x'")], [], true)), QUIET));
+});

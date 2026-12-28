@@ -670,11 +670,13 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
     if (phpNsInfo) return phpNsInfo;
     // XW39B (review XW39 2, 3): `unscanned` holds the lower-case basenames of project .php files whose `namespace` line was
     // never read (skipped by the reader, past the cap or the budget, unreadable)
-    const info = (phpNsInfo = { project: new PfxTrie(), lib: new PfxTrie(), vendors: new Set<string>(), partial: truncated, unscanned: new Set<string>(), skippedOwn: false });
+    const info = (phpNsInfo = { project: new PfxTrie(), lib: new PfxTrie(), vendors: new Set<string>(), partial: truncated, unscanned: new Set<string>(), skippedOwn: truncated });
     // W11G (list item 14, decided): a project .php file the reader never read (outside vendor/) may declare any
     // namespace under any file name (`lib/helpers.php` holding `namespace Evil; class Base`): composer.lock prefixes then
     // carry no weight. Files the namespace scan passed over for its cap or budget keep the basename rule (their text
     // exists; voiding the lock for every app over the scan cap would list every framework base)
+    // W11G-2 (c) (AUTO-SEC 3): a truncated listing certainly hides project files: the same rule (`skippedOwn: truncated`,
+    // like item 15's Python rule for declared requirements). Was quiet
     for (const p of skippedPaths) if (p.endsWith(".php")) { info.partial = true; info.unscanned.add(baseOf(p).toLowerCase()); if (!/(^|\/)vendor\//.test(p)) info.skippedOwn = true; }
     const keys = (sec: unknown, out: PfxTrie) => { for (const kind of ["psr-4", "psr-0"]) { const o = (sec as Record<string, unknown> | null | undefined)?.[kind]; if (o && typeof o === "object") for (const k of Object.keys(o)) { const t = pfx(k); if (t) out.add(t); } } };
     let n = 0;
