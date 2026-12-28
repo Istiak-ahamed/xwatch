@@ -5,6 +5,8 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { mapFiles, type MapResult } from "../src/mapper/map.ts";
 
 type F = { path: string; text: string };
@@ -69,4 +71,29 @@ test("W13A-F3 A14: quiet twins stay quiet (built-ins only, same-file helpers and
   assert.deepEqual(v("function run_ping($a) { return inner($a); }\nfunction inner($a) { return strlen(trim($a)); }"), QUIET);
   assert.deepEqual(v("class Pinger {\n  public function __construct($h) { $this->h = $this->norm($h); }\n  private function norm($h) { return strtolower($h); }\n}", "(new pinger('x'))"), QUIET);
   assert.deepEqual(v("class Pinger extends \\Exception {\n  public function __construct($h) { parent::__construct(strlen($h)); }\n}", "(new pinger('x'))"), QUIET);
+});
+
+test("W13A-F3 A14: a method the file declares, called on another receiver (variable class, property chain, global), is listed", () => {
+  const v = (body: string) => map([comp, route(RQH, "RUN_PING('x')"), php("lib/h.php", body), R2]);
+  const GO = "\nfunction go($a) { return strlen($a); }\nfunction run($a) { return strlen($a); }";
+  assert.deepEqual(v("function run_ping($a) { $c = 'Evil'; return $c::run($a); }" + GO), LISTED);
+  assert.deepEqual(v("class P {\n  public function __construct($a) { $this->dep->go($a); }\n  public function go($a) { return 1; }\n}\nfunction run_ping($a) { return 1; }"), LISTED);
+  assert.deepEqual(v("function run_ping($a) { global $app; return $app->go($a); }" + GO), LISTED);
+  assert.deepEqual(v("function run_ping($a) { return $GLOBALS['x']->go($a); }" + GO), LISTED);
+});
+
+test("W13A-F3 A14: the strict check stays linear on a large declaring file (no hang)", () => {
+  const mapTs = fileURLToPath(new URL("../src/mapper/map.ts", import.meta.url));
+  const child = `
+    const { mapFiles } = await import(${JSON.stringify(mapTs)});
+    const comp = { path: "composer.json", text: JSON.stringify({ require: { "laravel/framework": "^11.0" } }) };
+    const rt = { path: "routes/web.php", text: "<?php\\nuse Illuminate\\\\Support\\\\Facades\\\\Route;\\nrequire_once __DIR__ . '/../lib/h.php';\\nRoute::get('/x', function () {\\n    return RUN_PING('x');\\n});\\n" };
+    const fill = [" '" + "a".repeat(900000) + "';", " " + "b".repeat(900000) + ";", " " + "extends ".repeat(110000), " function" + " ".repeat(900000), " use" + " ".repeat(900000), " ->" + " ".repeat(900000) + "x", " x" + " ".repeat(900000) + "->y("];
+    const out = fill.map((f) => { const h = { path: "lib/h.php", text: "<?php\\nfunction run_ping($a) { return strlen($a); }\\n$v =" + f + "\\n" }; const r = mapFiles([comp, rt, h]); return r.localChecks.length + ":" + r.localSkipped.length; });
+    console.log(JSON.stringify(out));
+  `;
+  const t0 = Date.now();
+  const p = spawnSync(process.execPath, ["--experimental-strip-types", "--input-type=module", "-e", child], { encoding: "utf8", timeout: 20_000 });
+  assert.equal(p.signal, null, `the scan did not finish in 20 s (${Date.now() - t0} ms): a hang`);
+  assert.equal(p.status, 0, p.stderr);
 });

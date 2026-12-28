@@ -1953,12 +1953,18 @@ const PHP_SYNTAX = new Set("and or xor case default use global const as insteado
 function phpReachesOther(masked: string): boolean {
   if (/(?<![\w$\\>:])(?:include|include_once|require|require_once|eval)(?![\w$\\])/i.test(masked)) return true;
   const fns = new Set<string>(), cls = new Set<string>(), imports = new Set<string>();
-  for (const m of masked.matchAll(/(?<![\w$])function[ \t\r\n]*&?[ \t\r\n]*([A-Za-z_]\w*)[ \t\r\n]*\(/gi)) fns.add(m[1].toLowerCase());
+  for (const m of masked.matchAll(/(?<![\w$])function[ \t\r\n]*(?:&[ \t\r\n]*)?([A-Za-z_]\w*)[ \t\r\n]*\(/gi)) fns.add(m[1].toLowerCase());
   let firstClass = -1;
   for (const m of masked.matchAll(/(?<![\w$:>])(?:class|trait|interface|enum)[ \t\r\n]+([A-Za-z_]\w*)/gi)) { cls.add(m[1].toLowerCase()); if (firstClass < 0) firstClass = m.index!; }
   const namespaced = /(?<![\w$\\])namespace[ \t\r\n]+[A-Za-z_\\{]/i.test(masked) || /(?<![\w$\\])namespace[ \t\r\n]*\{/i.test(masked);
   // top-level `use X;` / `use X, Y;` (before any class): global imports of a built-in class
-  for (const m of masked.slice(0, firstClass < 0 ? masked.length : firstClass).matchAll(/(?<![\w$])use[ \t\r\n]+([^;{(]+);/gi)) for (const n of m[1].split(",")) { const t = n.trim().replace(/^\\/, ""); if (/^[A-Za-z_]\w*$/.test(t)) imports.add(t.toLowerCase()); }
+  // each keyword's list is read from a window of at most 512 characters (linear: never a scan to the next `;` / `{`)
+  const list = (at: number, stops: string): { text: string; stop: string } | null => {
+    const w = masked.slice(at, at + 512);
+    for (let i = 0; i < w.length; i++) if (stops.includes(w[i])) return { text: w.slice(0, i), stop: w[i] };
+    return null;
+  };
+  for (const m of masked.slice(0, firstClass < 0 ? masked.length : firstClass).matchAll(/(?<![\w$])use[ \t\r\n]+/gi)) { const r = list(m.index! + m[0].length, ";{("); if (r?.stop === ";") for (const n of r.text.split(",")) { const t = n.trim().replace(/^\\/, ""); if (/^[A-Za-z_]\w*$/.test(t)) imports.add(t.toLowerCase()); } }
   const classOk = (raw: string): boolean => {
     const lead = raw.startsWith("\\"), n = raw.replace(/^\\+/, "");
     if (n.includes("\\")) return false;
@@ -1969,9 +1975,18 @@ function phpReachesOther(masked: string): boolean {
     return lead || !namespaced || imports.has(low);
   };
   // base classes, interfaces
-  for (const m of masked.matchAll(/(?<![\w$])(?:extends|implements)[ \t\r\n]+([^{]*)\{/gi)) for (const n of m[1].split(/[,\s]+/)) if (n && !/^(?:extends|implements)$/i.test(n) && !classOk(n)) return true;
+  for (const m of masked.matchAll(/(?<![\w$])(?:extends|implements)(?![\w$])/gi)) {
+    const r = list(m.index! + m[0].length, "{;");
+    if (!r || r.stop !== "{") return true; // a base list that cannot be read: not proved
+    for (const n of r.text.split(/[,\s]+/)) if (n && !/^(?:extends|implements)$/i.test(n) && !classOk(n)) return true;
+  }
   // a trait `use` inside a class body
-  if (firstClass >= 0) for (const m of masked.slice(firstClass).matchAll(/(?<![\w$])use[ \t\r\n]+([^;{(]+)[;{]/gi)) for (const n of m[1].split(",")) { const t = n.trim(); if (t && !(!t.startsWith("\\") && !t.includes("\\") && cls.has(t.toLowerCase()))) return true; }
+  if (firstClass >= 0) for (const m of masked.slice(firstClass).matchAll(/(?<![\w$])use(?![\w$])/gi)) {
+    const r = list(m.index! + m[0].length, ";{(");
+    if (r?.stop === "(") continue; // a closure's `use (...)`
+    if (!r) return true;
+    for (const n of r.text.split(",")) { const t = n.trim(); if (t && !(!t.startsWith("\\") && !t.includes("\\") && cls.has(t.toLowerCase()))) return true; }
+  }
   // new
   for (const m of masked.matchAll(/(?<![\w$])new[ \t\r\n]+([^\s(;)]*)/gi)) {
     const n = m[1];
@@ -1981,12 +1996,22 @@ function phpReachesOther(masked: string): boolean {
   // dynamic calls
   if (/(?:->|::)[ \t\r\n]*[${]/.test(masked) || /(?<![\w$>:])\$[A-Za-z_]\w*[ \t\r\n]*\(/.test(masked) || /[\]}][ \t\r\n]*\(/.test(masked)) return true;
   for (const m of masked.matchAll(/(\([ \t]*(?:int|integer|float|double|real|string|bool|boolean|array|object|binary|unset)[ \t]*)?\)[ \t\r\n]*\(/gi)) if (!m[1]) return true;
-  // member calls
-  for (const m of masked.matchAll(/(\\?[A-Za-z_][\w\\]*|\$[A-Za-z_]\w*|\))?[ \t\r\n]*(\?->|->|::)[ \t\r\n]*([A-Za-z_]\w*)[ \t\r\n]*\(/g)) {
-    const recv = m[1] ?? "", meth = m[3].toLowerCase();
-    if (fns.has(meth) && (m[2] !== "::" || /^(?:self|static)$/i.test(recv) || cls.has(recv.toLowerCase()) || recv.startsWith("$"))) continue;
-    if (m[2] === "::" && /^parent$/i.test(recv)) continue; // the base itself was checked above (a built-in or declared here)
-    if (m[2] === "::" && recv && !recv.startsWith("$") && !cls.has(recv.replace(/^\\+/, "").toLowerCase()) && classOk(recv)) continue;
+  // member calls: a method this file declares, called on `$this` (`->`) or on self / static / a class declared here
+  // (`::`); `parent::` (the base was checked above) and a built-in class's static method. Any other receiver (a variable,
+  // a property chain, a global) may hold an object of another file's class: reaching. The receiver is read backwards
+  // from the operator (at most 256 characters: linear)
+  for (const m of masked.matchAll(/(\?->|->|::)[ \t\r\n]*([A-Za-z_]\w*)[ \t\r\n]*\(/g)) {
+    const meth = m[2].toLowerCase();
+    let k = m.index!;
+    const lo = Math.max(0, k - 256);
+    while (k > lo && /[ \t\r\n]/.test(masked[k - 1])) k--;
+    const e = k;
+    while (k > lo && /[\w$\\]/.test(masked[k - 1])) k--;
+    const recv = masked.slice(k, e), low = recv.replace(/^\\+/, "").toLowerCase();
+    if (m[1] !== "::") { if (recv === "$this" && fns.has(meth)) continue; return true; }
+    if (low === "parent") continue;
+    if (low === "self" || low === "static" || (!recv.startsWith("\\") && cls.has(low))) { if (fns.has(meth)) continue; return true; }
+    if (recv && !recv.includes("$") && classOk(recv)) continue;
     return true;
   }
   // plain calls

@@ -378,7 +378,9 @@ export function phpFunctions(m: string): Set<string> {
   const out = new Set<string>();
   const stack: boolean[] = [];
   let inClass = 0, stmt = 0;
-  const FN = /(?<![\w$:>])function[ \t\r\n]+&?[ \t\r\n]*([A-Za-z_]\w*)[ \t\r\n]*\(/giy;
+  // W13A-F3: one whitespace run, then an optional `&` and a second run (`[ \t\r\n]+&?[ \t\r\n]*` backtracked quadratically
+  // over a long blank run after `function`: a hang once the case-only walk reads every pool file's functions)
+  const FN = /(?<![\w$:>])function[ \t\r\n]+(?:&[ \t\r\n]*)?([A-Za-z_]\w*)[ \t\r\n]*\(/giy;
   const CLASSY = /(?<![\w$:>\\])(?:class|trait|interface|enum)(?![\w$])/i;
   for (let i = 0; i < m.length; i++) {
     const c = m[i];
