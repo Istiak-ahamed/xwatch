@@ -1911,6 +1911,18 @@ const NAME_CALLISH_CS = /(?<![\w$])([A-Za-z_]\w*)\s*[(<]/g;
 const CALL = /(?<![\w$.>:])(?:self\.|this\.|\$this->|self::|static::|cls\.)?([A-Za-z_$][\w$]*[!?]?)[ \t]*\(/g;
 /** PHP: any white space (line breaks, a blanked comment) may stand between a name and its `(` (XW14 fix 3). */
 const CALL_PHP = /(?<![\w$.>:])(?:self\.|this\.|\$this->|self::|static::|cls\.)?([A-Za-z_$][\w$]*[!?]?)\s*\(/g;
+/** W11G-2 (b) + AUTO-SEC-W11G 5: `new` stands before the name at `i` (past blanks, masked comments of any length and
+ *  `\Ns\` qualifiers; no length cap: each blank run is walked back only by the one name after it) */
+function phpNewBefore(s: string, i: number): boolean {
+  let k = i;
+  const blank = (c: string) => c === " " || c === "\t" || c === "\n" || c === "\r";
+  for (;;) {
+    while (k > 0 && blank(s[k - 1])) k--;
+    if (k > 0 && s[k - 1] === "\\") { k--; while (k > 0 && /\w/.test(s[k - 1])) k--; continue; }
+    break;
+  }
+  return k >= 3 && s.slice(k - 3, k).toLowerCase() === "new" && (k === 3 || !/[\w$]/.test(s[k - 4]));
+}
 /** W11G-2 (d): a PHP static call `Class::method(` / `\Ns\Class::method(` (1: the class's last name, 2: the method) */
 const STATIC_PHP = /(?<![\w$\\>:])\\?(?:[A-Za-z_]\w*\\)*([A-Za-z_]\w*)::([A-Za-z_]\w*)\s*\(/g;
 
@@ -2195,13 +2207,18 @@ function followHelpers(own: { res: SinkResult; ctx: HandlerCtx }, code: string, 
         seen.add(key);
         const tix = indexOf(t.file, lang);
         if (!tix) return "unresolved"; // too large or unreadable: listed
-        const l = isNew && classIndex(t.file, lang).classes.has(t.name) ? undefined : tix.byName.get(t.name);
+        // AUTO-SEC-W11G 4: after `new` a function / method of the name is never the target (a same-named function in an
+        // intermediate include does not stop the descent to the class one include deeper)
+        const l = isNew ? undefined : tix.byName.get(t.name);
         if (l) { found.push({ defs: l, sc: { file: t.file, ix: tix, x: x + 1 } }); continue; }
         // a class / type of that name (`MyForm(request.POST)`, `new User(body)`): a type, or a class whose constructor
         // makes no call, is inert; a constructor that makes calls is followed like a helper (XW33 item 7)
         const ct = classTarget(t.file, tix, lang, t.name);
         if (ct === "inert") { types++; continue; }
         if (ct) { const h = ctorHome.get(ct); found.push({ defs: [ct], sc: { file: h?.file ?? t.file, ix: h?.ix ?? tix, x: x + 1 + (h ? h.hops : 0) } }); continue; }
+        // AUTO-SEC-W11G 6: the linked file declares the class but its constructor cannot be told (a trait, a qualified
+        // base): listed, never a descent that could land on a harmless same-named function
+        if (isNew && classIndex(t.file, lang).classes.has(t.name)) return "unresolved";
         // not defined there: re-exported from yet another file (`export { f } from ./impl`), else unreadable here
         // (`export const f = () => ..`, `exports.f = ..`): listed
         const r = go(t.file, t.name, undefined, x + 1, seen);
@@ -2247,7 +2264,7 @@ function followHelpers(own: { res: SinkResult; ctx: HandlerCtx }, code: string, 
       // W11G-2 (b) (AUTO-SEC 2): after a PHP `new` (`new Pinger(`, `new \App\Pinger(`) the name is a class: a function or
       // method whose folded name matches (`pinger($x)`, `PINGER($x)`) never hides its constructor. Was silent
       const isNew = lang === "php" && !/^(?:self\.|this\.|\$this->|self::|static::|cls\.)/.test(m[0])
-        && /(?<![\w$])new\s+(?:\\?[A-Za-z_]\w*\\)*\\?$/i.test(bodyMasked.slice(Math.max(0, m.index! - 200), m.index!));
+        && phpNewBefore(bodyMasked, m.index!);
       let defs = isNew ? undefined : ix.byName.get(m[1]);
       let groups: { defs: HelperDef[]; sc: Scope }[] | null = defs ? [{ defs, sc }] : null;
       if (!defs && (lang === "js" || lang === "php" || lang === "python") && classIndex(sc.file, lang).classes.has(m[1]) && !/^(?:this\.|\$this->|self::|static::|self\.|cls\.)/.test(m[0])) {

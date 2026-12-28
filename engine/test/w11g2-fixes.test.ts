@@ -80,3 +80,22 @@ test("W11G-2 (d): PHP: `Pinger::run($h)` to a project class is followed, an unkn
   await t.test("library facade", () => assert.deepEqual(at(mapFiles([c, phpRoute("Str::lower($h)", "use Illuminate\\Support\\Str;"), pingerPhp(S)])), QUIET));
   await t.test("harmless method", () => assert.deepEqual(at(mapFiles([c, phpRoute("Pinger::run($h)"), pingerPhp(`class Pinger {\n  public static function run($h) { return strlen($h); }\n}`)])), QUIET));
 });
+
+/* ---------------- AUTO-SEC-W11G 4-6 (on the (b) push): `new` resolution never lands on a same-named function ---------------- */
+test("W11G-2 AUTO-SEC 4-6: PHP: after `new`, a same-named function never hides the class (deeper include, long comment, trait)", async (t) => {
+  const c = comp(PSR4);
+  const mid = (src: string): F => ({ path: "app/Mid.php", text: `<?php\nrequire_once __DIR__ . '/Deep.php';\n${src}\n` });
+  const deep = (src: string): F => ({ path: "app/Deep.php", text: `<?php\n${src}\n` });
+  const route = (call: string, extra = ""): F => ({ path: "routes/web.php", text: `<?php\nuse Illuminate\\Support\\Facades\\Route;\nuse Illuminate\\Http\\Request;\nrequire_once __DIR__ . '/../app/Mid.php';\n${extra}\nRoute::get('/x', function (Request $request) {\n    $h = $request->query('h');\n    return ${call};\n});\n` });
+  // 4: a function in an intermediate include, the class one include deeper
+  await t.test("4: function in an intermediate include, class deeper", () => assert.deepEqual(at(mapFiles([c, route("(new Pinger($h))"), mid(`function pinger($x) { return 1; }`), deep(CLS)])), HIT));
+  // 5: a comment longer than 200 characters between `new` and the name
+  const long = `/* ${"x".repeat(300)} */`;
+  await t.test("5: long comment, same file", () => assert.deepEqual(at(mapFiles([c, phpRoute(`(new ${long} Pinger($h))`, `${CLS}\nfunction PINGER($x) { return 1; }`), pingerPhp("")])), HIT));
+  await t.test("5: long comment, cross-file", () => assert.deepEqual(at(mapFiles([c, phpRoute(`(new ${long}\n Pinger($h))`), pingerPhp(`${CLS}\nfunction pinger($x) { return 1; }`)])), HIT));
+  // 6: the linked class's constructor cannot be told (a trait), a harmless same-named function in an included file
+  await t.test("6: class with a trait + function in an included file", () => assert.deepEqual(at(mapFiles([c, route("(new Pinger($h))"), mid(`class Pinger {\n  use Pings;\n}`), deep(`function pinger($x) { return 1; }`)])), LISTED));
+  // quiet twins: constant arguments
+  await t.test("4: constant", () => assert.deepEqual(at(mapFiles([c, route("(new Pinger('x'))"), mid(`function pinger($x) { return 1; }`), deep(CLS)])), QUIET));
+  await t.test("6: constant", () => assert.deepEqual(at(mapFiles([c, route("(new Pinger('x'))"), mid(`class Pinger {\n  use Pings;\n}`), deep(`function pinger($x) { return 1; }`)])), QUIET));
+});
