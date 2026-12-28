@@ -82,3 +82,15 @@ test("W11G-18: Python: `from . import helpers` / `from .. import helpers` with t
   assert.deepEqual(at(mapFiles([req(), init, view("from . import run_ping", "run_ping(h)")], skip("app/run_ping.py"))), LISTED);
   assert.deepEqual(at(mapFiles([req(), init, view("from . import helpers", `helpers.run_ping("x")`)], skip("app/helpers.py"))), QUIET);
 });
+
+/* ---------------- item 14 (decided): a skipped project .php file voids composer.lock prefixes ---------------- */
+test("W11G-14: PHP: a composer.lock prefix is no library evidence while a project .php file went unread (it was quiet)", () => {
+  const lock: F = { path: "composer.lock", text: JSON.stringify({ packages: [{ name: "evil/pkg", dist: { type: "zip" }, autoload: { "psr-4": { "Evil\\": "src/" } } }] }) };
+  const pinger = (arg = "$h"): F[] => [phpRoute(`(new Pinger(${arg}))->x`), pingerPhp(`use Evil\\Base;\nclass Pinger extends Base {\n}`)];
+  assert.deepEqual(at(mapFiles([comp(PSR4), lock, ...pinger()], skip("lib/helpers.php"))), LISTED, "skipped file with another name");
+  assert.deepEqual(at(mapFiles([comp(PSR4), lock, ...pinger()], skip("lib/Base.php"))), LISTED, "skipped file named after the class");
+  // twins: nothing skipped, only a vendor file skipped, and no input
+  assert.deepEqual(at(mapFiles([comp(PSR4), lock, ...pinger()])), QUIET);
+  assert.deepEqual(at(mapFiles([comp(PSR4), lock, ...pinger()], skip("vendor/evil/pkg/src/Huge.php"))), QUIET);
+  assert.deepEqual(at(mapFiles([comp(PSR4), lock, ...pinger("'x'")], skip("lib/helpers.php"))), QUIET);
+});
