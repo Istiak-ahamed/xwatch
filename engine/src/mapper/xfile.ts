@@ -663,14 +663,20 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
    *  namespace). `partial`: a .php file past the cap or the work budget, or one that could not be read, was not scanned
    *  for its `namespace` line, so the project list may miss a namespace: phpLib then trusts only exact composer.lock
    *  package prefixes (no vendor heuristics). */
-  let phpNsInfo: { project: PfxTrie; lib: PfxTrie; vendors: Set<string>; partial: boolean; unscanned: Set<string> } | null = null;
+  let phpNsInfo: { project: PfxTrie; lib: PfxTrie; vendors: Set<string>; partial: boolean; unscanned: Set<string>; skippedOwn: boolean } | null = null;
   const pfx = (k: string) => { const t = k.replace(/^\\+/, "").toLowerCase(); return t && !t.endsWith("\\") ? `${t}\\` : t; };
   const phpNs = () => {
     if (phpNsInfo) return phpNsInfo;
     // XW39B (review XW39 2, 3): `unscanned` holds the lower-case basenames of project .php files whose `namespace` line was
     // never read (skipped by the reader, past the cap or the budget, unreadable)
-    const info = (phpNsInfo = { project: new PfxTrie(), lib: new PfxTrie(), vendors: new Set<string>(), partial: truncated, unscanned: new Set<string>() });
-    for (const p of skippedPaths) if (p.endsWith(".php")) { info.partial = true; info.unscanned.add(baseOf(p).toLowerCase()); }
+    const info = (phpNsInfo = { project: new PfxTrie(), lib: new PfxTrie(), vendors: new Set<string>(), partial: truncated, unscanned: new Set<string>(), skippedOwn: truncated });
+    // W11G (list item 14, decided): a project .php file the reader never read (outside vendor/) may declare any
+    // namespace under any file name (`lib/helpers.php` holding `namespace Evil; class Base`): composer.lock prefixes then
+    // carry no weight. Files the namespace scan passed over for its cap or budget keep the basename rule (their text
+    // exists; voiding the lock for every app over the scan cap would list every framework base)
+    // W11G-2 (c) (AUTO-SEC 3): a truncated listing certainly hides project files: the same rule (`skippedOwn: truncated`,
+    // like item 15's Python rule for declared requirements). Was quiet
+    for (const p of skippedPaths) if (p.endsWith(".php")) { info.partial = true; info.unscanned.add(baseOf(p).toLowerCase()); if (!/(^|\/)vendor\//.test(p)) info.skippedOwn = true; }
     const keys = (sec: unknown, out: PfxTrie) => { for (const kind of ["psr-4", "psr-0"]) { const o = (sec as Record<string, unknown> | null | undefined)?.[kind]; if (o && typeof o === "object") for (const k of Object.keys(o)) { const t = pfx(k); if (t) out.add(t); } } };
     let n = 0;
     for (const p of paths) {
@@ -718,7 +724,7 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
     if (info.project.has(lower)) return false;
     // XW39B (review XW39 3): while partial, a composer.lock prefix covers the class only when no unscanned project file is
     // named after it (PSR-4 may map any folder: `<Class>.php` anywhere may be the project's own class)
-    if (info.lib.has(lower)) return !(info.partial && info.unscanned.has(`${lower.slice(lower.lastIndexOf("\\") + 1)}.php`));
+    if (info.lib.has(lower)) return !(info.partial && (info.skippedOwn || info.unscanned.has(`${lower.slice(lower.lastIndexOf("\\") + 1)}.php`)));
     if (info.partial) return false;
     const seg = lower.split("\\")[0];
     return lower.includes("\\") && (PHP_VENDORS.has(seg) || info.vendors.has(seg.replace(/[-_.]/g, "")));
@@ -797,7 +803,13 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
             if (n[1] === "*") { if (kind === "unresolved" || own.length) L.unresolvedStar = true; continue; }
             const local = n[2] ?? n[1];
             if (kind === null) L.unknownNames.add(local);
-            else if (kind === "lib" && !own.some((p) => pyDefines(p, n[1]))) L.libNames.add(local);
+            else if (kind === "lib" && !own.some((p) => pyDefines(p, n[1]))) {
+              L.libNames.add(local);
+              // W11G (list item 15, decided): past a truncated listing (> 20k files) a declared requirement may be the
+              // project's own unlisted module: a base class from it is listed (never a built-in / library base); calls
+              // keep the library reading (listing every library call that carries input would flood big repos)
+              if (truncated && !PY_STDLIB.has(top)) L.unknownNames.add(local);
+            }
             else addBare(local, "unresolved");
           }
           continue;
