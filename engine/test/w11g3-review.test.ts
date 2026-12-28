@@ -91,3 +91,25 @@ test("W11G-4 AUTO-SEC 12-15: classes called in a file of several namespace secti
   await t.test("14 (function) quiet twin: constant argument", () => assert.deepEqual(at(mapFiles(fn14("Net\\run_ping('x')"))), QUIET));
   await t.test("single namespace baseline: use'd SAFE class stays quiet", () => assert.deepEqual(at(mapFiles([comp(AB), sect("namespace B;", "use App\\Pinger;", "(new Pinger($h))"), pinger(SAFE), pinger(BAD, "b/Pinger.php", "B")])), QUIET));
 });
+
+/* ---------------------------------------------------------------- AUTO-SEC 17-18 (on the W11G-4 pushes) */
+test("W11G-4 AUTO-SEC 17: in a file of several namespaces a require'd class is still followed (constant arguments; was silent, main HIT)", async (t) => {
+  const GLOBAL_BAD = `class Pinger {\n  public function __construct($x) { system("ping " . $_GET['h']); }\n}`;
+  const GLOBAL_SAFE = `class Pinger {\n  public function __construct($x) { $this->h = strlen($_GET['h']); }\n}`;
+  const fs = (lib: string) => [comp(), sect("namespace A;\nclass Unused {}", `namespace B;\n${REQ}`, "(new Pinger('x'))"), pinger(lib, "lib/Pinger.php", "")];
+  await t.test("require'd Pinger reads $_GET", () => assert.deepEqual(at(mapFiles(fs(GLOBAL_BAD))), HIT));
+  await t.test("quiet twin: require'd Pinger harmless", () => assert.deepEqual(at(mapFiles(fs(GLOBAL_SAFE))), QUIET));
+});
+test("W11G-4 AUTO-SEC 18: past the work budget a case-mismatched `use` is over_budget or listed, never unbound", async () => {
+  const { makeLinker } = await import("../src/mapper/xfile.ts");
+  const { preparePhp } = await import("../src/mapper/lang/php/source.ts");
+  const fs = [comp(), php("routes/web.php", "", "use App\\Pinger;")];
+  const byPath = new Map(fs.map((f) => [f.path, f.text]));
+  const cache = new Map<string, { code: string; masked: string }>();
+  const prep = (p: string) => { const tx = byPath.get(p); if (tx === undefined) return undefined; let f = cache.get(p); if (!f) { const s = preparePhp(tx); cache.set(p, (f = { code: s.code, masked: s.masked })); } return f; };
+  const linker = makeLinker(new Set(byPath.keys()), (p) => byPath.get(p), prep, fs[0].text.length - 1);
+  const main = prep("routes/web.php")!;
+  linker.attach(main as never, "routes/web.php", "php");
+  const r = (main as { link?: (n: string, ns?: string, k?: "class") => unknown }).link!("pinger", undefined, "class");
+  assert.ok(r === "over_budget" || r === "unresolved", `got ${String(r)}`);
+});

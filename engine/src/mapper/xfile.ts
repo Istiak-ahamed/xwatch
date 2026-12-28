@@ -45,6 +45,7 @@ const DECL_PHP = new RegExp(DECL.source, "gmi");
  *  `namespace X { }` (keyword in any case, the name exact-case) and the unnamed global block `namespace { }` as "". Past
  *  PHP_NS_CAP distinct names the scan stops (more than one already makes the file one of several namespaces) */
 const PHP_NS_CAP = 8;
+const PHP_BIND_CAP = 64;
 export function phpNamespaces(masked: string): string[] {
   const seen = new Set<string>();
   for (const m of masked.matchAll(/(?:^|[;{}])[ \t\r\n]*[nN][aA][mM][eE][sS][pP][aA][cC][eE](?:[ \t]+\\?([A-Za-z_][\w\\]*)|[ \t\r\n]*(\{))/g)) {
@@ -993,7 +994,13 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
       // `files` for a function). Classes and functions are separate symbol tables in PHP: a class binding is read only
       // after `new`, before `::` and for a base class, never for a plain call. A global class (`use Exception;`) is left
       // to the built-in / library reading. Was silent (no require: nothing resolved the name)
-      const bindPhp = (map: Map<string, string[]>, local: string, fq: string) => { const g = fq.replace(/^\\+/, ""); const l = map.get(local); if (!l) map.set(local, [g]); else if (!l.includes(g)) l.push(g); };
+      // W11G-4 (AUTO-SEC 19): at most PHP_BIND_CAP candidates per short name (the includes() check stays bounded); past it
+      // the name is listed (phpCaseOnly holds names phpAuto answers "unresolved"), never resolved from a partial list
+      const bindPhp = (map: Map<string, string[]>, local: string, fq: string) => {
+        const g = fq.replace(/^\\+/, ""); const l = map.get(local);
+        if (!l) map.set(local, [g]);
+        else if (!l.includes(g)) { if (l.length >= PHP_BIND_CAP) L.phpCaseOnly.add(`${map === L.phpCls ? "class" : ""}\0${local}`); else l.push(g); }
+      };
       const one = (fq: string, alias?: string) => {
         const local = alias ?? fq.split("\\").pop()!;
         if (local) { L.phpUses.set(local.toLowerCase(), fq.replace(/^\\+/, "")); L.phpUsesExact.add(local); }
@@ -1083,7 +1090,7 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
           if (u === undefined && !nsKw && L.phpUses.has(h.toLowerCase())) { L.phpCaseOnly.add(`${m[1] || m[3] === "::" ? "class" : ""}\0${n.slice(n.lastIndexOf("\\") + 1)}`); continue; }
           // W11G-4 (AUTO-SEC 12-15): a file of several namespaces is listed whole by phpAuto (each call's section is not
           // tracked): nothing is bound here (no per-namespace expansion to charge)
-          if (L.phpNsAll.length > 1) { bindPhp(m[1] || m[3] === "::" ? L.phpCls : L.phpFn, n.slice(n.lastIndexOf("\\") + 1), n); continue; }
+          if (L.phpNsAll.length > 1) { const mp = m[1] || m[3] === "::" ? L.phpCls : L.phpFn, sn = n.slice(n.lastIndexOf("\\") + 1); if (!mp.has(sn)) mp.set(sn, [n]); continue; } // AUTO-SEC 19: the short name once
           fq = u !== undefined ? [u, ...rest].filter(Boolean).join("\\") : L.phpFileNs ? `${L.phpFileNs}\\${n}` : n;
         }
         if (!fq.includes("\\") || phpLib(fq)) continue;
@@ -1299,7 +1306,12 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
         // W11G-4 (AUTO-SEC 12-15): in a file of several namespaces (the global `namespace { }` block counts) the section a
         // call sits in, and which section's `use` or qualified name applies to it, is not tracked: every class call and
         // every bound function call is listed, never answered by one section's binding
-        if (l.phpNsAll.length > 1 && (kind === "class" || fqs || l.phpFnLower.has(name.toLowerCase()))) return "unresolved";
+        // W11G-4 (AUTO-SEC 17): the require'd / included pool is searched first (main's reading: a required helper of that
+        // name is followed); found nowhere, listed
+        if (l.phpNsAll.length > 1 && (kind === "class" || fqs || l.phpFnLower.has(name.toLowerCase()))) {
+          const pr = poolFind(name);
+          return pr === "over_budget" || (Array.isArray(pr) && pr.length) ? pr : "unresolved";
+        }
         // W11G-3 (AUTO-SEC 8): names compare in their exact case on both sides (never folded: list item 52). A name that
         // matches a `use` only in another case is a name PHP may bind to that `use`: listed, never answered by another file
         if (l.phpCaseOnly.has(`${kind ?? ""}\0${name}`)) return "unresolved";
@@ -1388,6 +1400,9 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
       };
       const resolve = (name: string, ns?: string, kind?: "class"): XLink | undefined => {
         const l = get();
+        // W11G-4 (AUTO-SEC 18): past the budget a PHP name phpAuto would answer (a binding, a case-mismatched `use`, a file
+        // of several namespaces, the own-namespace class) is answered by phpAuto itself (over_budget or listed), one predicate
+        if (work < 0 && lang === "php" && ns === undefined) { const a = phpAuto(name, kind); if (a !== null) return a; }
         if (work < 0) return l.bare.has(name) || (ns !== undefined && (l.ns.has(ns) || l.bare.has(ns))) || l.star.length || l.siblings.length || l.unresolvedStar || (lang === "php" && (l.phpCls.has(name) || l.phpFn.has(name) || (kind === "class" && (l.phpFileNs !== "" || l.phpNsAll.length > 1)))) ? "over_budget" : undefined;
         if (lang === "php" && ns === undefined) { const a = phpAuto(name, kind); if (a !== null) return a; }
         if (ns !== undefined) {
