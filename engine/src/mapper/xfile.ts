@@ -798,7 +798,13 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
             if (n[1] === "*") { if (kind === "unresolved" || own.length) L.unresolvedStar = true; continue; }
             const local = n[2] ?? n[1];
             if (kind === null) L.unknownNames.add(local);
-            else if (kind === "lib" && !own.some((p) => pyDefines(p, n[1]))) L.libNames.add(local);
+            else if (kind === "lib" && !own.some((p) => pyDefines(p, n[1]))) {
+              L.libNames.add(local);
+              // W11G (list item 15, decided): past a truncated listing (> 20k files) a declared requirement may be the
+              // project's own unlisted module: a base class from it is listed (never a built-in / library base); calls
+              // keep the library reading (listing every library call that carries input would flood big repos)
+              if (truncated && !PY_STDLIB.has(top)) L.unknownNames.add(local);
+            }
             else addBare(local, "unresolved");
           }
           continue;

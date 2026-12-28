@@ -60,3 +60,25 @@ test("W11G-16: PHP: a class or function called in another case is followed (it w
   assert.deepEqual(at(mapFiles([comp(PSR4), phpRoute("(new pinger('x'))"), pingerPhp(cls)])), QUIET);
   assert.deepEqual(at(mapFiles([comp(PSR4), phpRoute("Run_Ping('x')"), pingerPhp(fn)])), QUIET);
 });
+
+/* ---------------- item 15 (decided): past a truncated listing, a declared requirement may be project code ---------------- */
+test("W11G-15: Python: with a truncated listing, a base from a declared (non-stdlib) requirement is listed (it was quiet)", () => {
+  const view = (imp: string, arg = "h"): F => ({ path: "app/views.py", text: `from flask import Flask, request\n${imp}\napp = Flask(__name__)\n\nclass Pinger(Base):\n    kind = "p"\n\n@app.get("/x")\ndef x():\n    h = request.args.get("h")\n    return str(Pinger(${arg}))\n` });
+  assert.deepEqual(at(mapFiles([req("flask\nhelpers\n"), init, view("from helpers import Base")], [], true)), LISTED);
+  // twins: not truncated (declared = library), the standard library, and no input
+  assert.deepEqual(at(mapFiles([req("flask\nhelpers\n"), init, view("from helpers import Base")])), QUIET);
+  assert.deepEqual(at(mapFiles([req(), init, view("from collections import OrderedDict as Base")], [], true)), QUIET);
+  assert.deepEqual(at(mapFiles([req("flask\nhelpers\n"), init, view("from helpers import Base", `"x"`)], [], true)), QUIET);
+});
+
+/* ---------------- item 18 (regression: already listed on main): a relative import of a skipped module ---------------- */
+test("W11G-18: Python: `from . import helpers` / `from .. import helpers` with the module skipped is listed", () => {
+  const view = (imp: string, call = "helpers.run_ping(h)", path = "app/views.py"): F => ({ path, text: `from flask import Flask, request\n${imp}\napp = Flask(__name__)\n\n@app.get("/x")\ndef x():\n    h = request.args.get("h")\n    return ${call}\n` });
+  const helpers: F = { path: "app/helpers.py", text: `import os\ndef run_ping(h):\n    os.system("ping " + h)\n` };
+  assert.deepEqual(at(mapFiles([req(), init, view("from . import helpers"), helpers])), HIT);
+  assert.deepEqual(at(mapFiles([req(), init, view("from . import helpers")], skip("app/helpers.py"))), LISTED);
+  assert.deepEqual(at(mapFiles([req(), init, view("from . import helpers")], skip("app/helpers/__init__.py"))), LISTED);
+  assert.deepEqual(at(mapFiles([req(), init, { path: "app/sub/__init__.py", text: "" }, view("from .. import helpers", undefined, "app/sub/views.py")], skip("app/helpers.py"))), LISTED);
+  assert.deepEqual(at(mapFiles([req(), init, view("from . import run_ping", "run_ping(h)")], skip("app/run_ping.py"))), LISTED);
+  assert.deepEqual(at(mapFiles([req(), init, view("from . import helpers", `helpers.run_ping("x")`)], skip("app/helpers.py"))), QUIET);
+});
