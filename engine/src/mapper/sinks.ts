@@ -1168,7 +1168,9 @@ function sinksOnce(code: string, masked: string, lang: SinkLang, seed?: readonly
  *  asked only for the names in `nsNames`. */
 export interface HelperFile {
   code: string; masked: string;
-  link?: (name: string, ns?: string) => XLink | undefined;
+  /** W11G-3: `kind` "class" asks for a class (a PHP name after `new`, before `::`, a base class): PHP keeps classes and
+   *  functions apart, so a class bound by `use App\\Pinger;` never answers a plain call */
+  link?: (name: string, ns?: string, kind?: "class") => XLink | undefined;
   nsNames?: ReadonlySet<string>;
   /** XW37B: a base class this file names that is library code (a built-in, an *Error / *Exception, a library import) */
   libBase?: (name: string, ns?: string) => boolean;
@@ -2072,7 +2074,7 @@ function classTargetOnce(f: HelperFile, ix: HelperIndex, lang: SinkLang, name: s
     if (phpQ !== undefined) return f.libBase?.(phpQ) ? "inert" : null;
     const bci = classIndex(f, lang);
     if (baseNs === undefined && (bci.classes.has(base) || bci.types.has(base) || bci.values.has(base) || !f.link)) return classTarget(f, ix, lang, base, depth + 1);
-    const ln = f.link?.(base, baseNs);
+    const ln = f.link?.(base, baseNs, lang === "php" ? "class" : undefined);
     // XW37B (review item 1): a base no project link names runs library code only when it is known to be library code
     // (a built-in, an *Error / *Exception, a library import); otherwise it cannot be read (null: listed)
     if (ln === undefined) return f.libBase?.(base, baseNs) ? "inert" : null;
@@ -2187,7 +2189,7 @@ function followHelpers(own: { res: SinkResult; ctx: HandlerCtx }, code: string, 
   const lookup = (name: string, sc: Scope, ns?: string, isNew = false): { defs: HelperDef[]; sc: Scope }[] | "unresolved" | "over_budget" | undefined => {
     if (ns === undefined && !isNew) { const l = sc.ix.byName.get(name); if (l) return [{ defs: l, sc }]; }
     const go = (f: HelperFile, n: string, q: string | undefined, x: number, seen: Set<string>): { defs: HelperDef[]; sc: Scope }[] | "unresolved" | "over_budget" | undefined => {
-      const ln = f.link?.(n, q);
+      const ln = f.link?.(n, q, isNew ? "class" : undefined);
       if (ln === undefined || ln === "unresolved" || ln === "over_budget") return ln;
       if (x + 1 > MAX_XFILE_DEPTH) return "over_budget";
       const found: { defs: HelperDef[]; sc: Scope }[] = [];
@@ -2269,7 +2271,7 @@ function followHelpers(own: { res: SinkResult; ctx: HandlerCtx }, code: string, 
         // Pinger` / `except ImportError: class Pinger: pass`, a nested `class Pinger` beside the import, a fallback that
         // only stores values): the import is followed too, and listed when it cannot be read. "inert" stops the reader
         // only when the name has no import binding (or the import is a library). Was silent
-        const imp = sc.file.link?.(m[1]) !== undefined ? lookup(m[1], sc, undefined, isNew) : undefined;
+        const imp = sc.file.link?.(m[1], undefined, isNew ? "class" : undefined) !== undefined ? lookup(m[1], sc, undefined, isNew) : undefined;
         const impGroups = Array.isArray(imp) ? imp : [];
         if (typeof imp === "string") { work -= 1; notFollowed(imp, ctx, bodyCode, bodyMasked, open, table[open]); }
         if (ct === "inert" || !ct) {
@@ -2356,7 +2358,7 @@ function followHelpers(own: { res: SinkResult; ctx: HandlerCtx }, code: string, 
       let r: { defs: HelperDef[]; sc: Scope }[] | "unresolved" | "over_budget" | undefined;
       if (classIndex(sc.file, lang).classes.has(cls)) { const l = ix.byName.get(name); r = l ? [{ defs: l, sc }] : "unresolved"; }
       else {
-        const ln = sc.file.link?.(cls);
+        const ln = sc.file.link?.(cls, undefined, "class");
         if (ln === undefined || typeof ln === "string") r = ln;
         else if (sc.x + 1 > MAX_XFILE_DEPTH) r = "over_budget";
         else {
