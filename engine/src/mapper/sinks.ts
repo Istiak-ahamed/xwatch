@@ -1911,6 +1911,8 @@ const NAME_CALLISH_CS = /(?<![\w$])([A-Za-z_]\w*)\s*[(<]/g;
 const CALL = /(?<![\w$.>:])(?:self\.|this\.|\$this->|self::|static::|cls\.)?([A-Za-z_$][\w$]*[!?]?)[ \t]*\(/g;
 /** PHP: any white space (line breaks, a blanked comment) may stand between a name and its `(` (XW14 fix 3). */
 const CALL_PHP = /(?<![\w$.>:])(?:self\.|this\.|\$this->|self::|static::|cls\.)?([A-Za-z_$][\w$]*[!?]?)\s*\(/g;
+/** W11G-2 (d): a PHP static call `Class::method(` / `\Ns\Class::method(` (1: the class's last name, 2: the method) */
+const STATIC_PHP = /(?<![\w$\\>:])\\?(?:[A-Za-z_]\w*\\)*([A-Za-z_]\w*)::([A-Za-z_]\w*)\s*\(/g;
 
 /** work units one followHelpers call may spend on call sites (1 + the argument text of each), before reading their
  *  arguments: a handler with very many or deeply nested calls stays linear; past it the route is over_budget. */
@@ -2332,6 +2334,40 @@ function followHelpers(own: { res: SinkResult; ctx: HandlerCtx }, code: string, 
       if (work < 0) { over = true; return; }
       if (e >= cap && (e > cap || cap < bodyMasked.length)) { over = true; break; }
       if (ctx.carries({ code: bodyCode.slice(m.index!, e), masked: bodyMasked.slice(m.index!, e) })) { over = true; break; }
+    }
+    // W11G-2 (d): a PHP static call to a project class (`Pinger::run($h)`, `\App\Pinger::run($h)`) in this file or in
+    // another file (require_once, `use App\Pinger;`): the method is followed like a function; a class found whose file does
+    // not define the method (inherited, unreadable) is listed when the call carries input; a library class (`Log::info`,
+    // `Str::lower`) changes nothing. `self::` / `static::` calls are lined up by CALL_PHP. Was silent (CALL_PHP skips a
+    // name after `:`)
+    if (lang === "php") for (const m of bodyMasked.matchAll(STATIC_PHP)) {
+      if (work < 0) return;
+      const cls = m[1], name = m[2];
+      if (/^(?:self|static|parent)$/i.test(cls) || NOT_NAME.has(name)) continue;
+      const open = m.index! + m[0].length - 1, end = table[open];
+      let r: { defs: HelperDef[]; sc: Scope }[] | "unresolved" | "over_budget" | undefined;
+      if (classIndex(sc.file, lang).classes.has(cls)) { const l = ix.byName.get(name); r = l ? [{ defs: l, sc }] : "unresolved"; }
+      else {
+        const ln = sc.file.link?.(cls);
+        if (ln === undefined || typeof ln === "string") r = ln;
+        else if (sc.x + 1 > MAX_XFILE_DEPTH) r = "over_budget";
+        else {
+          const found: { defs: HelperDef[]; sc: Scope }[] = [];
+          for (const t of ln) {
+            const tix = indexOf(t.file, lang), l = tix?.byName.get(name);
+            if (!tix || !l) { r = "unresolved"; break; }
+            found.push({ defs: l, sc: { file: t.file, ix: tix, x: sc.x + 1 } });
+          }
+          if (r === undefined) r = found.length ? found : "unresolved";
+        }
+      }
+      if (r === undefined) continue;
+      work -= 1 + (end > open ? end - open : Math.min(4000, bodyMasked.length - open));
+      if (work < 0) { over = true; return; }
+      if (typeof r === "string") { notFollowed(r, ctx, bodyCode, bodyMasked, open, end); continue; }
+      const args = end > open ? callArgs(bodyCode, bodyMasked, open, table) : null;
+      if (!args) { notFollowed("over_budget", ctx, bodyCode, bodyMasked, open, end); continue; }
+      for (const g of r) if (site(g.defs, args, ctx, depth, g.sc)) return;
     }
     // XW33: a module-qualified call into another project file (`db.findUser(id)`, `from . import repo; repo.find(uid)`)
     const qcalls: Iterable<{ recv: string; name: string; open: number; unlined?: { from: number; paren: number } }> = !(sc.file.link && sc.file.nsNames?.size) ? []

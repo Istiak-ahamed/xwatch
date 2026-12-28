@@ -65,3 +65,18 @@ test("W11G-2 (c): PHP: with a truncated listing a composer.lock prefix is no lib
   await t.test("not truncated", () => assert.deepEqual(at(mapFiles([comp(PSR4), lock, ...pinger()])), QUIET));
   await t.test("truncated, constant", () => assert.deepEqual(at(mapFiles([comp(PSR4), lock, ...pinger("'x'")], [], true)), QUIET));
 });
+
+/* ---------------- (d) part: a PHP static call to a project class (same file, or a require_once'd file) ---------------- */
+test("W11G-2 (d): PHP: `Pinger::run($h)` to a project class is followed, an unknown method listed (it was silent)", async (t) => {
+  const c = comp(PSR4);
+  const S = `class Pinger {\n  public static function run($h) { system("ping " . $h); return 1; }\n}`;
+  await t.test("require_once'd file", () => assert.deepEqual(at(mapFiles([c, phpRoute("Pinger::run($h)"), pingerPhp(S)])), HIT));
+  await t.test("method in another case", () => assert.deepEqual(at(mapFiles([c, phpRoute("PINGER::Run($h)"), pingerPhp(S)])), HIT));
+  await t.test("same file", () => assert.deepEqual(at(mapFiles([c, phpRoute("Pinger::run($h)", S), pingerPhp("")])), HIT));
+  await t.test("class found, method not defined there (inherited)", () => assert.deepEqual(at(mapFiles([c, phpRoute("Pinger::nope($h)"), pingerPhp(S)])), LISTED));
+  await t.test("required file unreadable", () => assert.deepEqual(at(mapFiles([c, phpRoute("Pinger::run($h)")], [{ path: "app/Pinger.php", reason: "file_too_large" }])), LISTED));
+  // quiet twins: a constant argument, a library facade, a same-file class whose method makes no call
+  await t.test("constant", () => assert.deepEqual(at(mapFiles([c, phpRoute("Pinger::run('x')"), pingerPhp(S)])), QUIET));
+  await t.test("library facade", () => assert.deepEqual(at(mapFiles([c, phpRoute("Str::lower($h)", "use Illuminate\\Support\\Str;"), pingerPhp(S)])), QUIET));
+  await t.test("harmless method", () => assert.deepEqual(at(mapFiles([c, phpRoute("Pinger::run($h)"), pingerPhp(`class Pinger {\n  public static function run($h) { return strlen($h); }\n}`)])), QUIET));
+});
