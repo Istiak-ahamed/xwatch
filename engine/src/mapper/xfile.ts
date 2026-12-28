@@ -41,6 +41,18 @@ const MAX_PSR_ENTRIES = 2048, MAX_PSR_DIRS = 32;
 const DECL = /(?<![\w$.])(?:class|interface|type|struct|const|let|var|def)[ \t]+([A-Za-z_$][\w$]*)([!?])?|(?<![\w$.])exports\.([A-Za-z_$][\w$]*)[ \t]*=|^([A-Za-z_$][\w$]*)[ \t]*=(?!=)/gm;
 /** XW39C (review PR42 M1): PHP keywords ignore case (`CLASS Pinger`, `INTERFACE I`, `CONST X`) */
 const DECL_PHP = new RegExp(DECL.source, "gmi");
+/** W11G-4 (AUTO-SEC 13, 15): the namespaces a PHP file declares, in order, deduplicated: a named `namespace X;` /
+ *  `namespace X { }` (keyword in any case, the name exact-case) and the unnamed global block `namespace { }` as "". Past
+ *  PHP_NS_CAP distinct names the scan stops (more than one already makes the file one of several namespaces) */
+const PHP_NS_CAP = 8;
+export function phpNamespaces(masked: string): string[] {
+  const seen = new Set<string>();
+  for (const m of masked.matchAll(/(?:^|[;{}])[ \t\r\n]*[nN][aA][mM][eE][sS][pP][aA][cC][eE](?:[ \t]+\\?([A-Za-z_][\w\\]*)|[ \t\r\n]*(\{))/g)) {
+    seen.add(m[1] ?? "");
+    if (seen.size >= PHP_NS_CAP) break;
+  }
+  return [...seen];
+}
 export function declaredNames(masked: string, lang?: SinkLang): Set<string> {
   const out = new Set<string>();
   for (const m of masked.matchAll(lang === "php" ? DECL_PHP : DECL)) {
@@ -807,7 +819,8 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
     pre.reverse().push("");
     const out: Target[] = [];
     for (const b of idx.bases) {
-      if (--work < 0) return "over_budget";
+      // W11G-4 (review F4, LOW): each base costs its prefix probes (PSR-4 and PSR-0, one Map get per prefix)
+      if ((work -= 1 + 2 * pre.length) < 0) return "over_budget";
       let got: string | null = null;
       probe: for (const psr0 of [false, true]) for (const p of pre) {
         const dirs = (psr0 ? b.m0 : b.m4).get(p);
@@ -1048,7 +1061,9 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
       L.phpNamespaced = /(?:^|[;{}])[ \t\r\n]*namespace[ \t]+\\?[A-Za-z_]/i.test(masked); // XW39C M1: any case
       // W11G-3 (AUTO-SEC 9): every namespace the file declares (a file with two sets phpNsAll.length > 1: its unqualified
       // and relative names are not placed by the first one alone) and the classes it declares itself (exact-case names)
-      for (const m of masked.matchAll(/(?:^|[;{}])[ \t\r\n]*[nN][aA][mM][eE][sS][pP][aA][cC][eE][ \t]+\\?([A-Za-z_][\w\\]*)/g)) if (!L.phpNsAll.includes(m[1])) L.phpNsAll.push(m[1]);
+      // W11G-4 (AUTO-SEC 13): the unnamed global block `namespace { }` counts as the namespace "" (a file holding it and a
+      // named namespace is a file of two namespaces); AUTO-SEC 15: deduplicated with a Set and capped (two are enough)
+      L.phpNsAll = phpNamespaces(masked);
       L.phpFileNs = L.phpNsAll[0] ?? "";
       for (const m of masked.matchAll(/(?<![\w$:>])(?:class|trait|interface|enum)[ \t\r\n]+([A-Za-z_]\w*)/gi)) L.phpOwnClasses.add(m[1]);
       // W11G-3 (list item 50): a qualified name (`new \App\Pinger($h)`, `\App\Pinger::run($h)`, `Models\User::find($h)`,
@@ -1066,13 +1081,9 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
           const nsKw = h.toLowerCase() === "namespace";
           const u = nsKw ? L.phpFileNs : L.phpUsesExact.has(h) ? L.phpUses.get(h.toLowerCase()) : undefined;
           if (u === undefined && !nsKw && L.phpUses.has(h.toLowerCase())) { L.phpCaseOnly.add(`${m[1] || m[3] === "::" ? "class" : ""}\0${n.slice(n.lastIndexOf("\\") + 1)}`); continue; }
-          if ((u === undefined || nsKw) && L.phpNsAll.length > 1) {
-            // AUTO-SEC 9: a relative name (or `namespace\X`) in a file of several namespaces: every candidate is bound
-            // (followed or listed)
-            const relName = nsKw ? rest.join("\\") : n;
-            for (const ns of L.phpNsAll) bindPhp(m[1] || m[3] === "::" ? L.phpCls : L.phpFn, n.slice(n.lastIndexOf("\\") + 1), `${ns}\\${relName}`);
-            continue;
-          }
+          // W11G-4 (AUTO-SEC 12-15): a file of several namespaces is listed whole by phpAuto (each call's section is not
+          // tracked): nothing is bound here (no per-namespace expansion to charge)
+          if (L.phpNsAll.length > 1) continue;
           fq = u !== undefined ? [u, ...rest].filter(Boolean).join("\\") : L.phpFileNs ? `${L.phpFileNs}\\${n}` : n;
         }
         if (!fq.includes("\\") || phpLib(fq)) continue;
@@ -1174,6 +1185,19 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
     if (!set) { work -= f.masked.length; declCache.set(f, (set = declaredNames(f.masked, lang))); }
     return set.has(name);
   };
+  /** W11G-4 (AUTO-SEC 11): what a PHP file opened for an autoload match declares: its namespaces (phpNamespaces) and its
+   *  class-like names (class / trait / interface / enum, exact case), read once per file and charged to the work budget */
+  const phpDeclCache = new WeakMap<HelperFile, { ns: string[]; classes: Set<string> }>();
+  const phpDecl = (f: HelperFile): { ns: string[]; classes: Set<string> } => {
+    let d = phpDeclCache.get(f);
+    if (!d) {
+      work -= f.masked.length;
+      const classes = new Set<string>();
+      for (const m of f.masked.matchAll(/(?<![\w$:>])(?:class|trait|interface|enum)[ \t\r\n]+([A-Za-z_]\w*)/gi)) classes.add(m[1]);
+      phpDeclCache.set(f, (d = { ns: phpNamespaces(f.masked), classes }));
+    }
+    return d;
+  };
   /** XW33 item 2: the files reachable through wildcards / same-package / required files that hold `name`, following
    *  their own wildcards (a barrel of barrels, an include of an include), each file once. */
   const poolSearch = (pool: string[], name: string, lang: SinkLang, seen: Set<string>, depth: number, acc: { found: { file: HelperFile; name: string }[]; unres: boolean }): "over_budget" | "unresolved" | null => {
@@ -1272,25 +1296,34 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
       const phpAuto = (name: string, kind?: "class"): XLink | undefined | null => {
         const l = get();
         const fqs = (kind === "class" ? l.phpCls : l.phpFn).get(name);
-        let list: string[];
-        let strict = true;
+        // W11G-4 (AUTO-SEC 12-15): in a file of several namespaces (the global `namespace { }` block counts) the section a
+        // call sits in, and which section's `use` or qualified name applies to it, is not tracked: every class call and
+        // every bound function call is listed, never answered by one section's binding
+        if (l.phpNsAll.length > 1 && (kind === "class" || fqs || l.phpFnLower.has(name.toLowerCase()))) return "unresolved";
         // W11G-3 (AUTO-SEC 8): names compare in their exact case on both sides (never folded: list item 52). A name that
         // matches a `use` only in another case is a name PHP may bind to that `use`: listed, never answered by another file
         if (l.phpCaseOnly.has(`${kind ?? ""}\0${name}`)) return "unresolved";
         if (!fqs && (kind === "class" ? !l.phpUsesExact.has(name) && l.phpUses.has(name.toLowerCase()) : l.phpFnLower.has(name.toLowerCase()) && !l.phpUsesExact.has(`\0${name}`))) return "unresolved";
-        if (fqs) list = fqs;
-        else if (kind === "class" && l.phpFileNs && !l.phpUsesExact.has(name)) {
-          // AUTO-SEC 9: in a file of several namespaces the call's own namespace is not known here (nor which section's
-          // class of that name PHP binds): listed, never answered by the first namespace's file
-          if (l.phpNsAll.length > 1) return "unresolved";
-          if (l.phpOwnClasses.has(name)) return null;
-          list = [`${l.phpFileNs}\\${name}`]; strict = false;
-        } else return null;
+        // W11G-4 (F2, F3): the candidates are the bound names (a `use`, every qualified name of that short name) PLUS the
+        // unqualified call's own resolution: the own-namespace class when no exact `use` names it (F3: `Sub\Pinger::run()`
+        // no longer hides `new Pinger` of the file's namespace), and the require'd / included pool (below, always: F2's
+        // global `new Pinger` next to `\Other\Pinger::run()`). Qualified targets are added, never used in its place
+        const list: { fq: string; strict: boolean }[] = (fqs ?? []).map((fq) => ({ fq, strict: true }));
+        if (kind === "class" && l.phpFileNs && !l.phpUsesExact.has(name) && !l.phpOwnClasses.has(name)) {
+          const fq = `${l.phpFileNs}\\${name}`;
+          if (!list.some((c) => c.fq === fq)) list.push({ fq, strict: false });
+        }
+        if (!list.length) return null;
         const out: { file: HelperFile; name: string }[] = [];
+        const add = (file: HelperFile, n: string) => { if (!out.some((o) => o.file === file && o.name === n)) out.push({ file, name: n }); };
         let unres = false;
-        for (const fq of list) {
-          const real = fq.slice(fq.lastIndexOf("\\") + 1);
-          let got = false;
+        /** fq of a candidate the autoload map could not place, still waiting for an exact FQCN match (AUTO-SEC 11) */
+        const pending: string[] = [];
+        const reals = new Set<string>();
+        for (const { fq, strict } of list) {
+          const real = fq.slice(fq.lastIndexOf("\\") + 1), fns = fq.slice(0, Math.max(0, fq.lastIndexOf("\\")));
+          reals.add(real);
+          let exact = false;
           if (kind === "class") {
             const t = phpClassFile(fq, strict, l.phpNsAll.length > 1);
             if (t === "over_budget") return t;
@@ -1298,31 +1331,55 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
               if (--work < 0) return "over_budget";
               const f = open(x.path, lang);
               if (typeof f === "string") return f;
-              out.push({ file: f, name: x.name }); got = true;
+              add(f, x.name); exact = true;
             }
-            // W11G-3: an autoload `files` entry is always loaded and may declare the class too: one that does is followed
-            const fl = psrIndex().files;
-            for (const p of fl) {
+            // an autoload `files` entry is always loaded and may declare the class too. W11G-4 (AUTO-SEC 11, HIGH): it is an
+            // exact match only when it declares the class (class / trait / interface / enum) in fq's own namespace (exact
+            // case; a file of several namespaces never matches); one declaring the short name elsewhere is still followed
+            // (more is read, never less) but never clears an unplaceable class
+            for (const p of psrIndex().files) {
               if (--work < 0) return "over_budget";
               const file = open(p, lang);
               if (typeof file === "string") return file;
-              if (declares(file, real, lang) && !out.some((o) => o.file === file)) { out.push({ file, name: real }); got = true; }
+              const d = phpDecl(file);
+              if (!d.classes.has(real) && !declares(file, real, lang)) continue;
+              add(file, real);
+              if (d.classes.has(real) && d.ns.length <= 1 && (d.ns[0] ?? "") === fns) exact = true;
             }
-            if (t === null && !got) continue;
+            if (t === "unresolved" && !exact) pending.push(fq);
           } else {
-            // PSR-4 maps classes only: a namespaced function comes from Composer's autoload `files`
+            // PSR-4 maps classes only: a namespaced function comes from Composer's autoload `files` (AUTO-SEC 11: exact
+            // match = defined in fq's own namespace, as for classes)
             const info = phpNs(), idx = psrIndex();
             if (info.psrBroken) { unres = true; continue; }
             const d = definers(idx.files, real);
             if (typeof d === "string") return d;
-            for (const file of d) { out.push({ file, name: real }); got = true; }
+            for (const file of d) {
+              add(file, real);
+              const dn = phpDecl(file).ns;
+              if (dn.length <= 1 && (dn[0] ?? "") === fns) exact = true;
+            }
+            if (!exact) pending.push(fq);
           }
-          if (got) continue;
-          const pr = poolFind(real);
-          if (typeof pr === "string") return pr;
-          if (pr?.length) out.push(...pr); else unres = true;
         }
-        if (unres) return "unresolved";
+        // W11G-4 (F1, F5): the require'd / included pool is always searched too, never only when the autoload map found
+        // nothing: PHP binds the class (or function) a required file defined first, and the autoloader is then never asked.
+        // A pool hit is followed; it clears an unplaceable candidate only with an exact FQCN match (AUTO-SEC 11)
+        for (const real of reals) {
+          const pr = poolFind(real);
+          if (pr === "over_budget") return pr;
+          if (pr === "unresolved") { unres = true; continue; }
+          for (const x of pr ?? []) {
+            add(x.file, x.name);
+            const d = phpDecl(x.file);
+            const has = kind === "class" ? d.classes.has(real) : true;
+            for (let i = pending.length - 1; i >= 0; i--) {
+              const fq = pending[i];
+              if (fq.slice(fq.lastIndexOf("\\") + 1) === real && has && d.ns.length <= 1 && (d.ns[0] ?? "") === fq.slice(0, Math.max(0, fq.lastIndexOf("\\")))) pending.splice(i, 1);
+            }
+          }
+        }
+        if (unres || pending.length) return "unresolved";
         return out.length ? out : null;
       };
       const resolve = (name: string, ns?: string, kind?: "class"): XLink | undefined => {
