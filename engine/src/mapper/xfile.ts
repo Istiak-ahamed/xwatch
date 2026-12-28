@@ -742,7 +742,7 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
   // W12C-2 (AUTO-SEC-W12C 5): the same anchored rule as the reader (vendor.ts, shared with files.ts), over the read AND the
   // skipped paths (a skipped package composer.json still makes its vendor folder Composer's, as in the reader)
   let vendorRoots: string[] | null = null;
-  const isVendor = (p: string): boolean => inVendorRoots(p, (vendorRoots ??= composerVendorRoots([...paths, ...skippedPaths])));
+  const isVendor = (p: string): boolean => inVendorRoots(p, (vendorRoots ??= composerVendorRoots([...paths, ...skippedPaths], textOf)));
   const phpNs = () => {
     if (phpNsInfo) return phpNsInfo;
     // XW39B (review XW39 2, 3): `unscanned` holds the lower-case basenames of project .php files whose `namespace` line was

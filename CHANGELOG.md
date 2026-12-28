@@ -11,6 +11,10 @@
   in the same file or another project file; `__new__` and a dataclass's `__post_init__` run on construction like
   `__init__` (XWATCH list 56, review LOWs, quiet before). The call is followed, and also listed when it carries input
   (the base gets the outer call's arguments; `__post_init__` reads fields), so it is never quiet.
+- PHP: a composer.json below the project root makes its `vendor/` folder Composer's only when it declares packages
+  (a non-empty `require` or `require-dev`); a stray `app/composer.json` no longer hides own code in `app/vendor/`
+  (XWATCH list 57, was quiet). PHP files in a folder named vendor that is not Composer's are read under their own cap
+  (1,000 files) instead of the project's 4,000-file PHP cap; past it they are listed as file_cap.
 
 ## 0.2.11 (28 December 2026)
 
