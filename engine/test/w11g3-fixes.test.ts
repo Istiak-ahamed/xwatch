@@ -80,6 +80,18 @@ test("W11G-3 AUTO-SEC 9: an unqualified class of the file's namespace that canno
   await t.test("followed: map intact, BAD file found", () => assert.deepEqual(at(mapFiles([comp(), own(), pinger()])), HIT));
 });
 
+test("W11G-3 AUTO-SEC 9: in a file of two namespaces, the first namespace's class never answers for the second's call", async (t) => {
+  const two = (call: string): F => ({ path: "routes/web.php", text: `<?php\nnamespace Lib;\nclass Unused {}\nnamespace App;\nuse Illuminate\\Support\\Facades\\Route;\nuse Illuminate\\Http\\Request;\nRoute::get('/x', function (Request $request) {\n    $h = $request->query('h');\n    return ${call};\n});\n` });
+  const fs = (call: string) => [comp({ "psr-4": { "App\\": "app/", "Lib\\": "lib/" } }), two(call), pinger(SAFE, "lib/Pinger.php", "Lib"), pinger(BAD)];
+  await t.test("Lib\\Pinger SAFE, App\\Pinger BAD: listed", () => assert.deepEqual(at(mapFiles(fs("(new Pinger($h))"))), LISTED));
+  await t.test("quiet twin: constant argument", () => assert.deepEqual(at(mapFiles(fs("(new Pinger('x'))"))), QUIET));
+});
+test("W11G-3: a class declared by an autoload `files` entry is followed", async (t) => {
+  const fs = (body: string) => [comp({ ...PSR4, files: ["lib/boot.php"] }), own(), php("lib/boot.php", "App", body)];
+  await t.test("BAD class in autoload files", () => assert.deepEqual(at(mapFiles(fs(BAD))), HIT));
+  await t.test("quiet twin: SAFE class in autoload files", () => assert.deepEqual(at(mapFiles(fs(SAFE))), QUIET));
+});
+
 /* ---------------------------------------------------------------- AUTO-SEC 8: exact case on both sides (no folding) */
 test("W11G-3 AUTO-SEC 8: a class name that matches a `use` only in another case is listed, never answered quietly by the own-namespace file", async (t) => {
   const files = (call: string) => [comp({ "psr-4": { "App\\": "app/", "Lib\\": "lib/" } }), own(call, "use Lib\\PINGER;"), pinger(SAFE), php("lib/PINGER.php", "Lib", BAD.replace("class Pinger", "class PINGER"))];

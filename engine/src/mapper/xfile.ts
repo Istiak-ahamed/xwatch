@@ -1066,9 +1066,11 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
           const nsKw = h.toLowerCase() === "namespace";
           const u = nsKw ? L.phpFileNs : L.phpUsesExact.has(h) ? L.phpUses.get(h.toLowerCase()) : undefined;
           if (u === undefined && !nsKw && L.phpUses.has(h.toLowerCase())) { L.phpCaseOnly.add(`${m[1] || m[3] === "::" ? "class" : ""}\0${n.slice(n.lastIndexOf("\\") + 1)}`); continue; }
-          if (u === undefined && L.phpNsAll.length > 1) {
-            // AUTO-SEC 9: a relative name in a file of several namespaces: every candidate is bound (followed or listed)
-            for (const ns of L.phpNsAll) bindPhp(m[1] || m[3] === "::" ? L.phpCls : L.phpFn, n.slice(n.lastIndexOf("\\") + 1), `${ns}\\${n}`);
+          if ((u === undefined || nsKw) && L.phpNsAll.length > 1) {
+            // AUTO-SEC 9: a relative name (or `namespace\X`) in a file of several namespaces: every candidate is bound
+            // (followed or listed)
+            const relName = nsKw ? rest.join("\\") : n;
+            for (const ns of L.phpNsAll) bindPhp(m[1] || m[3] === "::" ? L.phpCls : L.phpFn, n.slice(n.lastIndexOf("\\") + 1), `${ns}\\${relName}`);
             continue;
           }
           fq = u !== undefined ? [u, ...rest].filter(Boolean).join("\\") : L.phpFileNs ? `${L.phpFileNs}\\${n}` : n;
@@ -1277,8 +1279,13 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
         if (l.phpCaseOnly.has(`${kind ?? ""}\0${name}`)) return "unresolved";
         if (!fqs && (kind === "class" ? !l.phpUsesExact.has(name) && l.phpUses.has(name.toLowerCase()) : l.phpFnLower.has(name.toLowerCase()) && !l.phpUsesExact.has(`\0${name}`))) return "unresolved";
         if (fqs) list = fqs;
-        else if (kind === "class" && l.phpFileNs && !l.phpUsesExact.has(name) && !l.phpOwnClasses.has(name)) { list = [`${l.phpFileNs}\\${name}`]; strict = false; }
-        else return null;
+        else if (kind === "class" && l.phpFileNs && !l.phpUsesExact.has(name)) {
+          // AUTO-SEC 9: in a file of several namespaces the call's own namespace is not known here (nor which section's
+          // class of that name PHP binds): listed, never answered by the first namespace's file
+          if (l.phpNsAll.length > 1) return "unresolved";
+          if (l.phpOwnClasses.has(name)) return null;
+          list = [`${l.phpFileNs}\\${name}`]; strict = false;
+        } else return null;
         const out: { file: HelperFile; name: string }[] = [];
         let unres = false;
         for (const fq of list) {
@@ -1286,14 +1293,22 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
           let got = false;
           if (kind === "class") {
             const t = phpClassFile(fq, strict, l.phpNsAll.length > 1);
-            if (t === null) continue;
             if (t === "over_budget") return t;
-            if (t !== "unresolved") for (const x of t) {
+            if (t !== "unresolved" && t !== null) for (const x of t) {
               if (--work < 0) return "over_budget";
               const f = open(x.path, lang);
               if (typeof f === "string") return f;
               out.push({ file: f, name: x.name }); got = true;
             }
+            // W11G-3: an autoload `files` entry is always loaded and may declare the class too: one that does is followed
+            const fl = psrIndex().files;
+            for (const p of fl) {
+              if (--work < 0) return "over_budget";
+              const file = open(p, lang);
+              if (typeof file === "string") return file;
+              if (declares(file, real, lang) && !out.some((o) => o.file === file)) { out.push({ file, name: real }); got = true; }
+            }
+            if (t === null && !got) continue;
           } else {
             // PSR-4 maps classes only: a namespaced function comes from Composer's autoload `files`
             const info = phpNs(), idx = psrIndex();
