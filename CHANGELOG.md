@@ -7,6 +7,10 @@
   (calls_unread) for a zero-argument call and when its arguments carry input, never quiet (XWATCH list 56, item 52).
   A constant argument stays quiet, names are never folded to follow a target, and past the work budget the call is
   over_budget as before. Each pool file's lower-cased name index is built once and charged to the budget.
+- Python: an `__init__` that calls `super().__init__(...)` (or `super(C, self).__init__(...)`) runs the base's constructor,
+  in the same file or another project file; `__new__` and a dataclass's `__post_init__` run on construction like
+  `__init__` (XWATCH list 56, review LOWs, quiet before). The call is followed, and also listed when it carries input
+  (the base gets the outer call's arguments; `__post_init__` reads fields), so it is never quiet.
 
 ## 0.2.11 (28 December 2026)
 

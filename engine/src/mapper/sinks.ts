@@ -2032,6 +2032,7 @@ function classTargetOnce(f: HelperFile, ix: HelperIndex, lang: SinkLang, name: s
   /** XW39 (0.2.10 item 5): a PHP base written qualified (`\\Exception`, `\\Vendor\\Base`, `Sub\\Base`): resolved by the
    *  file's link (libBase) as written, never taken for a class of this file */
   let phpQ: string | undefined;
+  let pyNew: HelperDef | undefined, pyPost: HelperDef | undefined;
   const afterName = cls.afterName;
   if (lang === "python") {
     // XW33C item 2: `class F(Base):` with no __init__ of its own runs the base's: followed when the base is a class of
@@ -2050,7 +2051,10 @@ function classTargetOnce(f: HelperFile, ix: HelperIndex, lang: SinkLang, name: s
       if (line.trim() && /^[ \t]*/.exec(line)![0].length <= indent) { end = i + 1; break; }
       i = le < m.length ? le : -1;
     }
-    ctor = ix.byName.get("__init__")?.find((d) => d.at > pos && d.at < end);
+    const own = (n: string) => ix.byName.get(n)?.find((d) => d.at > pos && d.at < end);
+    ctor = own("__init__");
+    // W13A-2 (XWATCH list 56, REVIEW-XW-PR45 X3): `__new__` and a dataclass's `__post_init__` run on construction too
+    pyNew = own("__new__"); pyPost = own("__post_init__");
   } else if (lang === "js" || lang === "php") {
     const cb = classBrace(m, ix.table, afterName), brace = cb.brace, end = brace >= 0 ? ix.table[brace] : -1;
     if (end < 0) return null; // a class body that cannot be lined up: not known to be inert
@@ -2080,7 +2084,7 @@ function classTargetOnce(f: HelperFile, ix: HelperIndex, lang: SinkLang, name: s
       }
     }
   } else return "inert"; // Go has no classes; Ruby `Foo.new(..)` is not a call to `Foo(`
-  if (!ctor) {
+  const fromBase = (): HelperDef | "inert" | null => {
     if (base === undefined) return "inert"; // no constructor of its own and no base: nothing runs but field set-up
     if (base === null || (base === name && baseNs === undefined)) return null;
     // the base's constructor runs: a class of this file is read here; XW37 (item 18) a base from another file is read
@@ -2119,7 +2123,41 @@ function classTargetOnce(f: HelperFile, ix: HelperIndex, lang: SinkLang, name: s
     // W12C (list 54): the base link also carried an unplaceable candidate: the constructor is followed and the call listed
     if (miss && !ctorMiss.has(v)) ctorMiss.set(v, miss);
     return v;
+  };
+  /** a constructor body that makes a call (or cannot be lined up) is followed; one that only stores values is inert */
+  const live = (d: HelperDef): boolean => {
+    const b = bodyOf(f, ix, d, lang), c = d.open >= 0 ? ix.table[d.open] : -1;
+    return !b || c < 0 || /[\w$>\]?)][ \t]*\(|`/.test(f.code.slice(c + 1, b.end));
+  };
+  // W13A-2 (XWATCH list 56, REVIEW-XW-PR45 X2/X3): Python `__new__` / `__post_init__` are followed like `__init__`, and an
+  // `__init__` that calls `super().__init__(` (or `super(C, self).__init__(`) runs the base's constructor too (read like a
+  // class with no `__init__`). The base gets the outer call's arguments and `__post_init__` reads fields the call set: both
+  // are approximate, so the call is ALSO listed when it carries input; a base that cannot be read lists it. Was silent
+  if (lang === "python") {
+    const sup = !!ctor && (() => { const b = bodyOf(f, ix, ctor, lang); return !!b && /(?<![\w.])super[ \t]*\([^()]*\)[ \t]*\.[ \t]*__init__[ \t]*\(/.test(f.code.slice(ctor.at, b.end)); })();
+    if (pyNew || pyPost || sup) {
+      const ds: HelperDef[] = [];
+      let miss: XMiss | undefined;
+      for (const d of [pyNew, ctor, pyPost]) if (d && live(d)) ds.push(d);
+      if (pyPost && live(pyPost)) miss = "unresolved";
+      if (!ctor || sup) {
+        const b = fromBase();
+        if (b === null) miss = "unresolved";
+        else if (b !== "inert") {
+          if (sup) miss ??= "unresolved";
+          for (const x of [b, ...(ctorMore.get(b) ?? [])]) if (!ds.includes(x)) ds.push(x);
+          const bm = ctorMiss.get(b); if (bm) miss ??= bm;
+        }
+      }
+      if (!ds.length) return miss ? null : "inert";
+      const v = ds[0], more = ctorMore.get(v) ?? [];
+      for (const o of ds.slice(1)) if (o !== v && !more.includes(o)) more.push(o);
+      if (more.length) ctorMore.set(v, more);
+      if (miss && !ctorMiss.has(v)) ctorMiss.set(v, miss);
+      return v;
+    }
   }
+  if (!ctor) return fromBase();
   const body = bodyOf(f, ix, ctor, lang), close = ctor.open >= 0 ? ix.table[ctor.open] : -1;
   if (!body || close < 0) return ctor; // cannot be lined up: the follower lists a tainted call
   return /[\w$>\]?)][ \t]*\(|`/.test(f.code.slice(close + 1, body.end)) ? ctor : "inert";
