@@ -46,19 +46,19 @@ const comp = (extra: Record<string, unknown> = {}): F => ({ path: "composer.json
 const PSR4 = { autoload: { "psr-4": { "App\\": "app/" } } };
 const phpRoute = (call: string, extra = ""): F => ({ path: "routes/web.php", text: `<?php\nuse Illuminate\\Support\\Facades\\Route;\nuse Illuminate\\Http\\Request;\nrequire_once __DIR__ . '/../app/Pinger.php';\n${extra}\nRoute::get('/x', function (Request $request) {\n    $h = $request->query('h');\n    return ${call};\n});\n` });
 const pingerPhp = (src: string): F => ({ path: "app/Pinger.php", text: `<?php\n${src}\n` });
-test("W11G-16: PHP: a class or function called in another case is followed (it was silent)", () => {
+// item 16 PARKED 28 Dec 2026 (REVIEW-XW-PR45-R2.md): case-folded PHP names opened a silent path main does not have (a plain call
+// stops at an include declaring a same-folded class/method). Names stay exact-case; the other-case calls below are KNOWN GAPS
+// (XWATCH list 52): when item 16 lands safely, flip each notDeepEqual to deepEqual.
+test("W11G-16 PARKED: PHP exact-case calls are followed; other-case calls are a known gap", () => {
   const cls = `class Pinger {\n  public function __construct($h) { system("ping " . $h); }\n}`;
   const fn = `function run_ping($h) { system("ping " . $h); return 1; }`;
-  for (const call of ["(new pinger($h))", "(new PINGER($h))", "(new Pinger($h))"]) assert.deepEqual(at(mapFiles([comp(PSR4), phpRoute(call), pingerPhp(cls)])), HIT, call);
-  for (const call of ["Run_Ping($h)", "RUN_PING($h)", "run_ping($h)"]) assert.deepEqual(at(mapFiles([comp(PSR4), phpRoute(call), pingerPhp(fn)])), HIT, call);
-  // the same file: a function and a class of the route file
-  assert.deepEqual(at(mapFiles([comp(PSR4), phpRoute("Run_Ping($h)", fn), pingerPhp("")])), HIT, "same-file function");
-  assert.deepEqual(at(mapFiles([comp(PSR4), phpRoute("(new pinger($h))", cls), pingerPhp("")])), HIT, "same-file class");
-  // a constructor written `__CONSTRUCT` and a base named in another case
-  assert.deepEqual(at(mapFiles([comp(PSR4), phpRoute("(new Pinger($h))"), pingerPhp(`class Base {\n  public function __CONSTRUCT($h) { system("ping " . $h); }\n}\nclass Pinger extends base {}`)])), HIT, "base in another case");
+  assert.deepEqual(at(mapFiles([comp(PSR4), phpRoute("(new Pinger($h))"), pingerPhp(cls)])), HIT, "exact-case class");
+  assert.deepEqual(at(mapFiles([comp(PSR4), phpRoute("run_ping($h)"), pingerPhp(fn)])), HIT, "exact-case function");
+  for (const call of ["(new pinger($h))", "(new PINGER($h))"]) assert.notDeepEqual(at(mapFiles([comp(PSR4), phpRoute(call), pingerPhp(cls)])), HIT, `known gap: ${call}`);
+  for (const call of ["Run_Ping($h)", "RUN_PING($h)"]) assert.notDeepEqual(at(mapFiles([comp(PSR4), phpRoute(call), pingerPhp(fn)])), HIT, `known gap: ${call}`);
   // quiet twins: no input
-  assert.deepEqual(at(mapFiles([comp(PSR4), phpRoute("(new pinger('x'))"), pingerPhp(cls)])), QUIET);
-  assert.deepEqual(at(mapFiles([comp(PSR4), phpRoute("Run_Ping('x')"), pingerPhp(fn)])), QUIET);
+  assert.deepEqual(at(mapFiles([comp(PSR4), phpRoute("(new Pinger('x'))"), pingerPhp(cls)])), QUIET);
+  assert.deepEqual(at(mapFiles([comp(PSR4), phpRoute("run_ping('x')"), pingerPhp(fn)])), QUIET);
 });
 
 /* ---------------- item 15 (decided): past a truncated listing, a declared requirement may be project code ---------------- */
