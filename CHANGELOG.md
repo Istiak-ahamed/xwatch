@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- PHP: a name written in another case than its `use` or than the declaration in a required / included file (PHP names
+  are case-insensitive: `RUN_PING()` next to `function run_ping`, `new pinger()` next to `class Pinger`) is listed
+  (calls_unread) for a zero-argument call and when its arguments carry input, never quiet (XWATCH list 56, item 52).
+  A constant argument stays quiet, names are never folded to follow a target, and past the work budget the call is
+  over_budget as before. Each pool file's lower-cased name index is built once and charged to the budget.
+
 ## 0.2.11 (28 December 2026)
 
 - PHP: classes and functions reached only through Composer's autoloader are followed (XWATCH list 50, was silent):
