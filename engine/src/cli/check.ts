@@ -144,7 +144,7 @@ export async function runCheck(argv: readonly string[], env: { [k: string]: stri
         if (args.export.upload) {
           // opt-in only: without --upload no cloud call is made. Closing fixed findings fails closed (export/upload.ts).
           // closing happens only on the default branch (or with --close-fixed), never on a pull-request run
-          const scope = await closeScope(env, args.export.closeFixed === true);
+          const scope = await closeScope(env, args.export.closeFixed === true, repo.top);
           const close = args.export.onlyProven
             ? { enabled: false, why: "--only-proven sends proven findings only, so nothing was closed" }
             : !scope.ok ? { enabled: false, why: scope.why }

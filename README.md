@@ -634,7 +634,10 @@ runners. It errs on the side of leaving a finding open, never of hiding a real o
   on GitLab when `CI_COMMIT_BRANCH` is `CI_DEFAULT_BRANCH`. Anywhere else (another CI, a local run) pass `--close-fixed`
   on the default branch's full run. A pull-request or merge-request run **never** closes anything, not even with
   `--close-fixed`: record Ids carry no branch, so a branch that deletes a vulnerable file would otherwise close the real
-  finding until the next default-branch run;
+  finding until the next default-branch run. On GitHub Actions only a `push`, `schedule` or `workflow_dispatch` run may
+  close (GitLab: a `push`, `schedule` or `web` pipeline), and only when the scanned repo's HEAD is the run's commit
+  (`GITHUB_SHA` / `CI_COMMIT_SHA`); `workflow_run`, `issue_comment`, `merge_group`, `external_pull_request_event` and
+  any other event never close, not even with `--close-fixed`;
 - `xwatch scan --upload` never closes anything (a scan reads only the changed paths), and neither does `--only-proven`;
 - nothing is closed when any finding of this run failed to import, when the run checked no routes, or when the AI
   surface reader failed or stopped at a cap;

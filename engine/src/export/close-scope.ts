@@ -8,8 +8,15 @@
  *   - when the caller passes `--close-fixed` (they promise this run is the default branch's full check).
  * NEVER on a pull-request / merge-request run, not even with `--close-fixed`. An unknown CI, an unknown ref or a run
  * outside CI closes nothing without the flag (fail closed: Rules.md 1).
+ *
+ * On GitHub Actions and GitLab CI the event is an ALLOW-list (AUTO-SEC-W13H item 8), checked before the flag: only
+ * push, schedule and workflow_dispatch (GitLab CI_PIPELINE_SOURCE push, schedule, web) may close, and only when the
+ * scanned repo's HEAD is the commit the run is about (GITHUB_SHA / CI_COMMIT_SHA). workflow_run, issue_comment,
+ * merge_group, external_pull_request_event, an unknown or missing event, a missing sha or an unreadable HEAD never
+ * close, even with `--close-fixed` (a workflow_run on the default branch can check out a fork's PR commit).
  */
 import { open } from "node:fs/promises";
+import { git } from "../mcp/repo.ts";
 
 export type Env = { [k: string]: string | undefined };
 export type CloseScope = { ok: true } | { ok: false; why: string };
@@ -44,9 +51,43 @@ async function githubDefaultBranch(path: string | undefined): Promise<string | u
   } catch { return undefined; }
 }
 
-export async function closeScope(env: Env, closeFixed: boolean): Promise<CloseScope> {
+const GITHUB_CLOSING_EVENTS = new Set(["push", "schedule", "workflow_dispatch"]);
+const GITLAB_CLOSING_SOURCES = new Set(["push", "schedule", "web"]);
+const SHA_RE = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
+
+/** The scanned repo's HEAD commit through the hardened git wrapper, or undefined (no commit, refused config, no git). */
+async function headCommit(top: string): Promise<string | undefined> {
+  try {
+    const h = (await git(top, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])).trim().toLowerCase();
+    return SHA_RE.test(h) ? h : undefined;
+  } catch { return undefined; }
+}
+
+/** GitHub / GitLab: the event may close AND the scanned HEAD is the run's commit; else why not. Other CIs: undefined. */
+async function ciGate(env: Env, top: string): Promise<string | undefined> {
+  let what: string, sha: string | undefined;
+  if (env.GITHUB_ACTIONS === "true") {
+    const ev = env.GITHUB_EVENT_NAME;
+    if (!ev || !GITHUB_CLOSING_EVENTS.has(ev)) return `a GitHub ${ev ? ev.slice(0, 40).replace(/[^\w-]/g, "?") : "(unknown event)"} run never closes findings (only push, schedule and workflow_dispatch on the default branch do)`;
+    what = "GITHUB_SHA"; sha = env.GITHUB_SHA;
+  } else if (env.GITLAB_CI) {
+    const src = env.CI_PIPELINE_SOURCE;
+    if (!src || !GITLAB_CLOSING_SOURCES.has(src)) return `a GitLab ${src ? src.slice(0, 40).replace(/[^\w-]/g, "?") : "(unknown source)"} pipeline never closes findings (only push, schedule and web on the default branch do)`;
+    what = "CI_COMMIT_SHA"; sha = env.CI_COMMIT_SHA;
+  } else return undefined;
+  const want = sha?.trim().toLowerCase();
+  if (!want || !SHA_RE.test(want)) return `${what} is not set, so the checked commit is unknown and nothing was closed`;
+  const head = await headCommit(top);
+  if (head !== want) return `the scanned repo's HEAD is not ${what} (the commit this run is about), so nothing was closed`;
+  return undefined;
+}
+
+/** `top`: the scanned repo (its HEAD must be the CI run's commit). Required, so no caller can skip the commit check. */
+export async function closeScope(env: Env, closeFixed: boolean, top: string): Promise<CloseScope> {
   const pr = pullRequestRun(env);
   if (pr) return { ok: false, why: `${pr} never closes findings (record Ids carry no branch, so it would close the default branch's)` };
+  const gate = await ciGate(env, top); // before the flag: --close-fixed never overrides the event or commit check
+  if (gate) return { ok: false, why: gate };
   if (closeFixed) return { ok: true };
   if (env.GITHUB_ACTIONS === "true") {
     const def = await githubDefaultBranch(env.GITHUB_EVENT_PATH);

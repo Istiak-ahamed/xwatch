@@ -22,10 +22,14 @@ import { closeScope, pullRequestRun } from "../src/export/close-scope.ts";
 
 const NOW = new Date("2026-12-29T10:00:00Z");
 /** A GitHub Actions run of `event` on refs/heads/<ref>, whose repository's default branch is main. */
-function ghPush(dir: string, ref: string, event = "push"): Record<string, string> {
+const GIT_ID = ["-c", "user.email=a@b", "-c", "user.name=a", "-c", "commit.gpgsign=false"];
+const commitAll = (repo: string) => { execFileSync("git", [...GIT_ID, "add", "-A"], { cwd: repo }); execFileSync("git", [...GIT_ID, "commit", "-qm", "c", "--allow-empty"], { cwd: repo }); };
+const headOf = (repo: string) => execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).trim();
+/** A GitHub Actions env; with `repo`, GITHUB_SHA is that repo's HEAD (closing needs the scanned HEAD == GITHUB_SHA). */
+function ghPush(dir: string, ref: string, event = "push", repo?: string): Record<string, string> {
   const p = join(dir, `event-${Math.random()}.json`);
   writeFileSync(p, JSON.stringify({ repository: { default_branch: "main" } }));
-  return { GITHUB_ACTIONS: "true", GITHUB_EVENT_NAME: event, GITHUB_REF: `refs/heads/${ref}`, GITHUB_EVENT_PATH: p };
+  return { GITHUB_ACTIONS: "true", GITHUB_EVENT_NAME: event, GITHUB_REF: `refs/heads/${ref}`, GITHUB_EVENT_PATH: p, ...(repo ? { GITHUB_SHA: headOf(repo) } : {}) };
 }
 const REPO = "acme/shop";
 const ENV_AWS = { AWS_ACCESS_KEY_ID: "AKIDTEST", AWS_SECRET_ACCESS_KEY: "secret", AWS_SESSION_TOKEN: "tok" };
@@ -178,6 +182,17 @@ test("Google SCC: patch with the bearer token, vanished finding set INACTIVE, ot
   } finally { await m.close(); }
 });
 
+test("Google SCC: a quote or backslash in the repo id cannot change the list filter (review PR #50 LOW 6)", async () => {
+  const id = 'acme/x" OR source_properties.repo="other\\';
+  const m = await mock((s) => (s.method === "GET" ? { body: { listFindingsResults: [] } } : { body: {} }));
+  try {
+    await uploadExports(fromLocal(findings(1), { repoId: id }), args({ upload: ["scc"] }), { repoId: id, run: "check", now: NOW, close: OPEN }, { env: { GOOGLE_OAUTH_ACCESS_TOKEN: "ya29.t" }, endpoints: { scc: m.url } });
+    const get = m.seen.find((s) => s.method === "GET")!;
+    const filter = new URL(get.url, "http://x").searchParams.get("filter")!;
+    assert.equal(filter, 'state="ACTIVE" AND source_properties.repo="acme/x\\" OR source_properties.repo=\\"other\\\\" AND source_properties.run="check"');
+  } finally { await m.close(); }
+});
+
 test("credentials: env, shared-file profile, refused kinds name the export-credentials line; Google service-account JWT", async () => {
   const dir = mkdtempSync(join(tmpdir(), "xw-creds-"));
   const cred = join(dir, "credentials"), conf = join(dir, "config");
@@ -258,6 +273,7 @@ test("xwatch check --upload: closes a vanished finding on a full run, and closes
     if (routes) writeFileSync(join(app, "server.js"), "const express = require('express');\nconst app = express();\napp.get('/x', (req, res) => res.send('ok'));\napp.listen(3000);\n");
     writeFileSync(join(app, "agent.ts"), "import { generateText } from 'ai';\nexport const go = (p: string) => generateText({ model, prompt: p });\n");
     execFileSync("git", ["init", "-q"], { cwd: app });
+    commitAll(app);
     return app;
   };
   const full = mk("full", true), noRoutes = mk("none", false);
@@ -269,7 +285,7 @@ test("xwatch check --upload: closes a vanished finding on a full run, and closes
     try {
       const err: string[] = [];
       const argv = ["--repo", app, "--repo-id", "acme/shop", "--format", "asff", "--out", join(tmp, `o-${Math.random()}`), "--asff-account", "123456789012", "--asff-region", "eu-west-1", "--upload", "securityhub"];
-      const code = await runCheck(argv, env, { stdout: () => {}, stderr: (s) => { err.push(s); }, cwd: tmp }, { homedir: () => tmp, upload: { endpoints: { securityhub: m.url } }, ...(aiSurface ? { aiSurface } : {}) });
+      const code = await runCheck(argv, { ...env, GITHUB_SHA: headOf(app) }, { stdout: () => {}, stderr: (s) => { err.push(s); }, cwd: tmp }, { homedir: () => tmp, upload: { endpoints: { securityhub: m.url } }, ...(aiSurface ? { aiSurface } : {}) });
       assert.equal(code, 0, err.join(""));
       const archived = m.seen.filter((s) => s.url === "/findings/import").flatMap((s) => s.body.Findings).filter((f: { RecordState: string }) => f.RecordState === "ARCHIVED");
       assert.equal(archived.length, closes ? 1 : 0, `${app} ${aiSurface ? "seam" : ""}: ${err.join("")}`);
@@ -280,18 +296,23 @@ test("xwatch check --upload: closes a vanished finding on a full run, and closes
 
 test("close scope: only the default branch (or --close-fixed) closes; a pull-request run never does, not even with --close-fixed", async () => {
   const tmp = realpathSync(mkdtempSync(join(tmpdir(), "xw-scope-")));
-  const ok = async (env: Record<string, string | undefined>, flag = false) => (await closeScope(env, flag)).ok;
-  assert.equal(await ok(ghPush(tmp, "main")), true);
-  assert.equal(await ok({ ...ghPush(tmp, "main"), GITHUB_EVENT_NAME: "schedule" }), true);
-  assert.equal(await ok(ghPush(tmp, "feature")), false);
-  assert.equal(await ok(ghPush(tmp, "main", "pull_request")), false);
-  assert.equal(await ok(ghPush(tmp, "main", "pull_request"), true), false); // never on a PR, even with the flag
-  assert.equal(await ok(ghPush(tmp, "main", "pull_request_target"), true), false);
-  assert.equal(await ok({ ...ghPush(tmp, "main"), GITHUB_EVENT_PATH: join(tmp, "missing.json") }), false); // unknown default branch
-  assert.equal(await ok({ ...ghPush(tmp, "main"), GITHUB_EVENT_PATH: undefined }), false);
-  assert.equal(await ok({ GITLAB_CI: "true", CI_COMMIT_BRANCH: "main", CI_DEFAULT_BRANCH: "main" }), true);
-  assert.equal(await ok({ GITLAB_CI: "true", CI_COMMIT_BRANCH: "fix", CI_DEFAULT_BRANCH: "main" }), false);
-  assert.equal(await ok({ GITLAB_CI: "true", CI_DEFAULT_BRANCH: "main", CI_PIPELINE_SOURCE: "merge_request_event" }, true), false);
+  const repo = join(tmp, "r");
+  mkdirSync(repo);
+  execFileSync("git", ["init", "-q"], { cwd: repo });
+  commitAll(repo);
+  const ok = async (env: Record<string, string | undefined>, flag = false) => (await closeScope(env, flag, repo)).ok;
+  const lab = { GITLAB_CI: "true", CI_PIPELINE_SOURCE: "push", CI_COMMIT_SHA: headOf(repo) };
+  assert.equal(await ok(ghPush(tmp, "main", "push", repo)), true);
+  assert.equal(await ok({ ...ghPush(tmp, "main", "push", repo), GITHUB_EVENT_NAME: "schedule" }), true);
+  assert.equal(await ok(ghPush(tmp, "feature", "push", repo)), false);
+  assert.equal(await ok(ghPush(tmp, "main", "pull_request", repo)), false);
+  assert.equal(await ok(ghPush(tmp, "main", "pull_request", repo), true), false); // never on a PR, even with the flag
+  assert.equal(await ok(ghPush(tmp, "main", "pull_request_target", repo), true), false);
+  assert.equal(await ok({ ...ghPush(tmp, "main", "push", repo), GITHUB_EVENT_PATH: join(tmp, "missing.json") }), false); // unknown default branch
+  assert.equal(await ok({ ...ghPush(tmp, "main", "push", repo), GITHUB_EVENT_PATH: undefined }), false);
+  assert.equal(await ok({ ...lab, CI_COMMIT_BRANCH: "main", CI_DEFAULT_BRANCH: "main" }), true);
+  assert.equal(await ok({ ...lab, CI_COMMIT_BRANCH: "fix", CI_DEFAULT_BRANCH: "main" }), false);
+  assert.equal(await ok({ ...lab, CI_DEFAULT_BRANCH: "main", CI_PIPELINE_SOURCE: "merge_request_event" }, true), false);
   assert.equal(await ok({}), false); // a run outside CI: unknown ref
   assert.equal(await ok({}, true), true); // ... unless the caller says it is the default branch's full run
   for (const env of [{ BITBUCKET_PR_ID: "4" }, { TF_BUILD: "True", BUILD_REASON: "PullRequest" }, { CIRCLE_PULL_REQUEST: "https://x/1" }, { BUILDKITE_PULL_REQUEST: "7" }, { JENKINS_URL: "j", CHANGE_ID: "3" }]) {
@@ -300,6 +321,44 @@ test("close scope: only the default branch (or --close-fixed) closes; a pull-req
   }
   assert.equal(pullRequestRun({ BUILDKITE_PULL_REQUEST: "false" }), undefined);
   assert.throws(() => exportArgsFrom(new Map<string, string | boolean>([["--format", "asff"], ["--out", "/o"], ["--asff-account", "123456789012"], ["--asff-region", "eu-west-1"], ["--close-fixed", true]]), "/", {}), /--close-fixed needs --upload/);
+});
+
+test("close scope is an allow-list: only push, schedule and workflow_dispatch (GitLab push, schedule, web) close, only when the scanned HEAD is the run's commit, and --close-fixed overrides neither (AUTO-SEC-W13H item 8)", async () => {
+  const tmp = realpathSync(mkdtempSync(join(tmpdir(), "xw-gate-")));
+  const repo = join(tmp, "r"), other = join(tmp, "o");
+  for (const r of [repo, other]) { mkdirSync(r); execFileSync("git", ["init", "-q"], { cwd: r }); commitAll(r); }
+  commitAll(other); // a different commit
+  const scope = (env: Record<string, string | undefined>, flag = false, top = repo) => closeScope(env, flag, top);
+  const ok = async (env: Record<string, string | undefined>, flag = false, top = repo) => (await scope(env, flag, top)).ok;
+  for (const ev of ["push", "schedule", "workflow_dispatch"]) {
+    assert.equal(await ok(ghPush(tmp, "main", ev, repo)), true, ev);
+    assert.equal(await ok(ghPush(tmp, "main", ev, repo), true), true, `${ev} + flag`);
+  }
+  for (const ev of ["pull_request", "pull_request_target", "pull_request_review", "workflow_run", "issue_comment", "merge_group", "release", "repository_dispatch", "something_new"]) {
+    assert.equal(await ok(ghPush(tmp, "main", ev, repo)), false, ev);
+    assert.equal(await ok(ghPush(tmp, "main", ev, repo), true), false, `${ev} must not close even with --close-fixed`);
+  }
+  const wr = await scope(ghPush(tmp, "main", "workflow_run", repo), true);
+  assert.ok(!wr.ok && /workflow_run run never closes/.test(wr.why), JSON.stringify(wr));
+  assert.equal(await ok({ ...ghPush(tmp, "main", "push", repo), GITHUB_EVENT_NAME: undefined }, true), false, "no event name");
+  // the scanned HEAD must be GITHUB_SHA: another commit, a missing sha, a bad sha or a repo with no commit never close
+  assert.equal(await ok(ghPush(tmp, "main", "push", other)), false, "HEAD != GITHUB_SHA");
+  assert.equal(await ok(ghPush(tmp, "main", "push", other), true), false, "HEAD != GITHUB_SHA, even with --close-fixed");
+  assert.equal(await ok(ghPush(tmp, "main", "push"), true), false, "no GITHUB_SHA");
+  assert.equal(await ok({ ...ghPush(tmp, "main", "push"), GITHUB_SHA: "main" }, true), false, "not a sha");
+  assert.equal(await ok({ ...ghPush(tmp, "main", "push", repo), GITHUB_SHA: headOf(repo).toUpperCase() }), true, "sha case does not matter");
+  const empty = join(tmp, "e");
+  mkdirSync(empty);
+  execFileSync("git", ["init", "-q"], { cwd: empty });
+  assert.equal(await ok(ghPush(tmp, "main", "push", repo), true, empty), false, "no HEAD commit");
+  // GitLab: CI_PIPELINE_SOURCE allow-list and CI_COMMIT_SHA
+  const lab = (src: string | undefined, sha = headOf(repo)) => ({ GITLAB_CI: "true", CI_PIPELINE_SOURCE: src, CI_COMMIT_SHA: sha, CI_COMMIT_BRANCH: "main", CI_DEFAULT_BRANCH: "main" });
+  for (const src of ["push", "schedule", "web"]) assert.equal(await ok(lab(src)), true, src);
+  for (const src of ["merge_request_event", "external_pull_request_event", "api", "trigger", "pipeline", "parent_pipeline", "chat", undefined]) {
+    assert.equal(await ok(lab(src), true), false, `GitLab ${src} must not close even with --close-fixed`);
+  }
+  assert.equal(await ok(lab("push", headOf(other)), true), false, "GitLab HEAD != CI_COMMIT_SHA");
+  assert.equal(await ok({ ...lab("push"), CI_COMMIT_SHA: undefined }, true), false, "no CI_COMMIT_SHA");
 });
 
 /** A Security Hub that remembers: imports upsert by Id (RecordState from the body, else ACTIVE); GetFindings lists ACTIVE ones. */
@@ -324,13 +383,14 @@ test("xwatch check --upload: a pull-request run closes nothing, and a later PR r
   writeFileSync(join(app, "server.js"), "const express = require('express');\nconst app = express();\napp.get('/x', (req, res) => res.send('ok'));\napp.listen(3000);\n");
   writeFileSync(join(app, "agent.ts"), "import { generateText } from 'ai';\nexport const go = (p: string) => generateText({ model, prompt: p });\n");
   execFileSync("git", ["init", "-q"], { cwd: app });
+  commitAll(app);
   const h = statefulHub();
   const m = await mock(h.handler);
   try {
     const run = async (extraEnv: Record<string, string>, flags: string[] = []) => {
       const err: string[] = [];
       const argv = ["--repo", app, "--repo-id", "acme/shop", "--format", "asff", "--out", join(tmp, `o-${Math.random()}`), "--asff-account", "123456789012", "--asff-region", "eu-west-1", "--upload", "securityhub", ...flags];
-      const code = await runCheck(argv, { XWATCH_HOME: join(tmp, "home"), XWATCH_NO_TIPS: "1", ...ENV_AWS, ...extraEnv }, { stdout: () => {}, stderr: (s) => { err.push(s); }, cwd: tmp }, { homedir: () => tmp, upload: { endpoints: { securityhub: m.url } } });
+      const code = await runCheck(argv, { XWATCH_HOME: join(tmp, "home"), XWATCH_NO_TIPS: "1", ...ENV_AWS, GITHUB_SHA: headOf(app), ...extraEnv }, { stdout: () => {}, stderr: (s) => { err.push(s); }, cwd: tmp }, { homedir: () => tmp, upload: { endpoints: { securityhub: m.url } } });
       assert.equal(code, 0, err.join(""));
       return err.join("");
     };
@@ -344,6 +404,10 @@ test("xwatch check --upload: a pull-request run closes nothing, and a later PR r
     assert.deepEqual(active().map((f) => f.Id).sort(), before, "F is still open after PR runs");
     assert.match(await run(ghPush(tmp, "feature")), /not on the default branch \(main\)/);
     assert.deepEqual(active().map((f) => f.Id).sort(), before, "a feature-branch push closes nothing either");
+    assert.match(await run(ghPush(tmp, "main", "workflow_run"), ["--close-fixed"]), /workflow_run run never closes findings/);
+    assert.deepEqual(active().map((f) => f.Id).sort(), before, "a workflow_run (even with --close-fixed) closes nothing");
+    assert.match(await run({ ...ghPush(tmp, "main"), GITHUB_SHA: "0".repeat(40) }), /HEAD is not GITHUB_SHA/);
+    assert.deepEqual(active().map((f) => f.Id).sort(), before, "a checkout that is not the run's commit closes nothing");
     await run(ghPush(tmp, "main")); // the default branch itself no longer has it: now it closes
     assert.deepEqual(active(), []);
   } finally { await m.close(); }
