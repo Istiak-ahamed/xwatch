@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- Shared threat brain switch: `xwatch brain share on | off | status`, off by default (roadmap row 75, from branch
+  g2-share-1224). Its own yes, separate from `xwatch brain allow` (which never sets it), asked only at an interactive
+  terminal and only after the brain yes; the wording shown is Brain API Terms section 8A, pinned by SHARE_VERSION
+  (g2-2026-12-24), so a changed wording adds nothing until asked again. While it is on, the coded summary carries
+  `share: 1` (also in the sent log and `--show-payload`). `brain off` switches sharing off too and a later `brain allow`
+  never resumes it. `share off` stops on this machine first, then sends the signed leave; an unreadable consent.json is
+  replaced with a fail-closed record (brain off, share off) and a failed write or leave exits 1 and says so.
+
 ## 0.2.11 (28 December 2026)
 
 - PHP: classes and functions reached only through Composer's autoloader are followed (XWATCH list 50, was silent):
