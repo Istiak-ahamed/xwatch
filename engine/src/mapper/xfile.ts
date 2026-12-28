@@ -104,7 +104,7 @@ type Target = { path: string; name: string };
  *  nowhere else (and not a language built-in) is then "unresolved", never silently a library call. */
 /** phpUses / phpNamespaced (XW39, 0.2.10 item 5): every `use` of a PHP file (lower-case local name -> fully qualified
  *  name) and whether the file declares a namespace: a base class is resolved the way PHP resolves it */
-interface Links { bare: Map<string, Target[] | "unresolved">; ns: Map<string, string[] | "unresolved">; star: string[]; siblings: string[]; nsNames: Set<string>; unresolvedStar: boolean; libNames: Set<string>; phpUses: Map<string, string>; phpNamespaced: boolean; unknownNames: Set<string>; phpUseBad: boolean; phpCls: Map<string, string[]>; phpFn: Map<string, string[]>; phpFileNs: string; phpNsAll: string[]; phpUsesExact: Set<string>; phpFnLower: Set<string>; phpCaseOnly: Set<string>; phpOwnClasses: Set<string> }
+interface Links { bare: Map<string, Target[] | "unresolved">; ns: Map<string, string[] | "unresolved">; star: string[]; siblings: string[]; nsNames: Set<string>; unresolvedStar: boolean; libNames: Set<string>; phpUses: Map<string, string>; phpNamespaced: boolean; unknownNames: Set<string>; phpUseBad: boolean; phpCls: Map<string, string[]>; phpFn: Map<string, string[]>; phpFileNs: string; phpNsAll: string[]; phpUsesExact: Set<string>; phpFnLower: Set<string>; phpOwnClasses: Set<string> }
 
 /** XW39: the built-in name tables live in builtins.ts (a leaf module: sinks.ts reads them too, with no import cycle) */
 export { isBuiltin };
@@ -842,7 +842,7 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
   };
 
   function parse(hf: HelperFile, path: string, lang: SinkLang): Links {
-    const L: Links = { bare: new Map(), ns: new Map(), star: [], siblings: [], nsNames: new Set(), unresolvedStar: false, libNames: new Set(), phpUses: new Map(), phpNamespaced: false, unknownNames: new Set(), phpUseBad: false, phpCls: new Map(), phpFn: new Map(), phpFileNs: "", phpNsAll: [], phpUsesExact: new Set(), phpFnLower: new Set(), phpCaseOnly: new Set(), phpOwnClasses: new Set() };
+    const L: Links = { bare: new Map(), ns: new Map(), star: [], siblings: [], nsNames: new Set(), unresolvedStar: false, libNames: new Set(), phpUses: new Map(), phpNamespaced: false, unknownNames: new Set(), phpUseBad: false, phpCls: new Map(), phpFn: new Map(), phpFileNs: "", phpNsAll: [], phpUsesExact: new Set(), phpFnLower: new Set(), phpOwnClasses: new Set() };
     const { code, masked } = hf;
     const addBare = (local: string, t: Target[] | "unresolved") => { if (/^[A-Za-z_$][\w$]*$/.test(local)) { L.bare.set(local, t); L.nsNames.add(local); } };
     const addNs = (local: string, t: string[] | "unresolved") => { if (/^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$/.test(local)) { L.ns.set(local, t); L.nsNames.add(local); } };
@@ -994,12 +994,13 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
       // `files` for a function). Classes and functions are separate symbol tables in PHP: a class binding is read only
       // after `new`, before `::` and for a base class, never for a plain call. A global class (`use Exception;`) is left
       // to the built-in / library reading. Was silent (no require: nothing resolved the name)
-      // W11G-4 (AUTO-SEC 19): at most PHP_BIND_CAP candidates per short name (the includes() check stays bounded); past it
-      // the name is listed (phpCaseOnly holds names phpAuto answers "unresolved"), never resolved from a partial list
+      // W11G-4 (AUTO-SEC 19): at most PHP_BIND_CAP candidates per short name (the includes() check stays bounded). W11G-5
+      // (PARKED, XWATCH list 55): past the cap a name is no longer marked "unresolved" (that silenced a zero-arg call main
+      // follows through a require, REVIEW-XW-PR46-R2 R4); the extra names are not bound and the pool still answers
       const bindPhp = (map: Map<string, string[]>, local: string, fq: string) => {
         const g = fq.replace(/^\\+/, ""); const l = map.get(local);
         if (!l) map.set(local, [g]);
-        else if (!l.includes(g)) { if (l.length >= PHP_BIND_CAP) L.phpCaseOnly.add(`${map === L.phpCls ? "class" : ""}\0${local}`); else l.push(g); }
+        else if (!l.includes(g) && l.length < PHP_BIND_CAP) l.push(g);
       };
       const one = (fq: string, alias?: string) => {
         const local = alias ?? fq.split("\\").pop()!;
@@ -1084,10 +1085,11 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
         else {
           const [h, ...rest] = n.split("\\");
           // W11G-3 (AUTO-SEC 8): the first segment matches a `use` in its exact case (names are never folded, list item
-          // 52); one that matches a `use` only in another case is listed (phpCaseOnly), never placed elsewhere
+          // 52); one that matches a `use` only in another case is left unbound (main's reading). W11G-5 (PARKED, XWATCH list
+          // 55): it no longer marks the short name "unresolved" for the whole file (REVIEW-XW-PR46-R2 R2)
           const nsKw = h.toLowerCase() === "namespace";
           const u = nsKw ? L.phpFileNs : L.phpUsesExact.has(h) ? L.phpUses.get(h.toLowerCase()) : undefined;
-          if (u === undefined && !nsKw && L.phpUses.has(h.toLowerCase())) { L.phpCaseOnly.add(`${m[1] || m[3] === "::" ? "class" : ""}\0${n.slice(n.lastIndexOf("\\") + 1)}`); continue; }
+          if (u === undefined && !nsKw && L.phpUses.has(h.toLowerCase())) continue;
           // W11G-4 (AUTO-SEC 12-15): a file of several namespaces is listed whole by phpAuto (each call's section is not
           // tracked): nothing is bound here (no per-namespace expansion to charge)
           if (L.phpNsAll.length > 1) { const mp = m[1] || m[3] === "::" ? L.phpCls : L.phpFn, sn = n.slice(n.lastIndexOf("\\") + 1); if (!mp.has(sn)) mp.set(sn, [n]); continue; } // AUTO-SEC 19: the short name once
@@ -1314,7 +1316,6 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
         }
         // W11G-3 (AUTO-SEC 8): names compare in their exact case on both sides (never folded: list item 52). A name that
         // matches a `use` only in another case is a name PHP may bind to that `use`: listed, never answered by another file
-        if (l.phpCaseOnly.has(`${kind ?? ""}\0${name}`)) return "unresolved";
         if (!fqs && (kind === "class" ? !l.phpUsesExact.has(name) && l.phpUses.has(name.toLowerCase()) : l.phpFnLower.has(name.toLowerCase()) && !l.phpUsesExact.has(`\0${name}`))) return "unresolved";
         // W11G-4 (F2, F3): the candidates are the bound names (a `use`, every qualified name of that short name) PLUS the
         // unqualified call's own resolution: the own-namespace class when no exact `use` names it (F3: `Sub\Pinger::run()`
@@ -1334,7 +1335,7 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
         let poolHit = false;
         const reals = new Set<string>();
         for (const { fq, strict } of list) {
-          const real = fq.slice(fq.lastIndexOf("\\") + 1), fns = fq.slice(0, Math.max(0, fq.lastIndexOf("\\")));
+          const real = fq.slice(fq.lastIndexOf("\\") + 1);
           reals.add(real);
           let exact = false;
           if (kind === "class") {
@@ -1346,33 +1347,14 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
               if (typeof f === "string") return f;
               add(f, x.name); exact = true;
             }
-            // an autoload `files` entry is always loaded and may declare the class too. W11G-4 (AUTO-SEC 11, HIGH): it is an
-            // exact match only when it declares the class (class / trait / interface / enum) in fq's own namespace (exact
-            // case; a file of several namespaces never matches); one declaring the short name elsewhere is still followed
-            // (more is read, never less) but never clears an unplaceable class
-            for (const p of psrIndex().files) {
-              if (--work < 0) return "over_budget";
-              const file = open(p, lang);
-              if (typeof file === "string") return file;
-              const d = phpDecl(file);
-              if (!d.classes.has(real) && !declares(file, real, lang)) continue;
-              add(file, real);
-              if (d.classes.has(real) && d.ns.length <= 1 && (d.ns[0] ?? "") === fns) exact = true;
-            }
+            // W11G-5 (PARKED, XWATCH list 55): Composer autoload `files` entries are not searched for classes (a skipped
+            // entry answered "unresolved" before the pool and silenced zero-arg calls main follows, REVIEW-XW-PR46-R2 R6)
             if (t === "unresolved" && !exact) pending.push(fq);
           } else {
-            // PSR-4 maps classes only: a namespaced function comes from Composer's autoload `files` (AUTO-SEC 11: exact
-            // match = defined in fq's own namespace, as for classes)
-            const info = phpNs(), idx = psrIndex();
-            if (info.psrBroken) { unres = true; continue; }
-            const d = definers(idx.files, real);
-            if (typeof d === "string") return d;
-            for (const file of d) {
-              add(file, real);
-              const dn = phpDecl(file).ns;
-              if (dn.length <= 1 && (dn[0] ?? "") === fns) exact = true;
-            }
-            if (!exact) pending.push(fq);
+            // PSR-4 maps classes only. W11G-5 (PARKED, XWATCH list 55): Composer autoload `files` support for functions is
+            // parked (psrBroken and a skipped entry answered "unresolved" before the pool, REVIEW-XW-PR46-R2 R1, R1b, R6c):
+            // a bound function is answered by the require'd / included pool only, else the usual reading (main's)
+            continue;
           }
         }
         // W11G-4 (F1, F5): the require'd / included pool is always searched too, never only when the autoload map found
