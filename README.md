@@ -306,6 +306,24 @@ files and count for cross-file conclusions such as no-WAF; a module that calls f
 `[parameters()]`) which are never evaluated, and files too large, too deep or unparsable. A missing WAF or
 NetworkPolicy is only reported when nothing that could hold it was left unread.
 
+## AI attack surface (read on your machine, shown in full)
+
+`xwatch check` also lists every **model call**, **agent tool** and **retrieval source** it recognises, as section 6 of
+the report and in every export file (`--format`), each "detected, not proven":
+
+- model calls: OpenAI, Anthropic, Gemini, Bedrock, LangChain (JS, Python, LangChain4j, langchaingo), LlamaIndex, the
+  Vercel AI SDK; in JavaScript / TypeScript, Python, Go, Java / Kotlin, C#, PHP, Ruby and Rust files;
+- agent tools: AI SDK `tool({...})`, OpenAI function tools, Anthropic `input_schema` tools, LangChain `@tool` /
+  `DynamicStructuredTool`, LlamaIndex `FunctionTool`, MCP server tools, Semantic Kernel functions;
+- retrieval sources: vector-store searches and retrievers (LangChain, LlamaIndex, Pinecone, Chroma, FAISS, pgvector
+  `<=>` / `<->`, Qdrant, Weaviate) and document loaders.
+
+A file that defines a tool, runs a retrieval or calls a model **and** holds a dangerous call (command, code, SQL, file
+write, network, HTML) is listed as **possible** (CWE-1426 / CWE-1427): the model picks the tool's arguments and outsiders
+can write retrieved text. A guard in that file (schema, allowlist, escaping) rates it lower but never removes it. A file
+that imports an AI library with no call XWatch recognises is listed under "Not understood". It reads text patterns per
+file, not the data flow, so it over-lists on purpose. Nothing about it is sent to the brain.
+
 ## What it doesn't cover yet
 
 XWatch is not the full engine: no hosted checks on every push, no live protection, and its findings output is redacted (no proof-of-concept, only a digest prefix). The harness behind the numbers above and the ledger verifier are not public yet. None of those results come from a customer's app. [All stated gaps](https://xtarwall.com/#not-yet).

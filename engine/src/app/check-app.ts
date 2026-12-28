@@ -20,6 +20,7 @@ import { createAppMapper } from "../mapper/adapter.ts";
 import type { CoverageEntry } from "../mapper/types.ts";
 import { RepoRefusal, resolveRepo, within } from "../mcp/repo.ts";
 import { IAC_REASONS, RULES as IAC_RULES, findingText, scanIac, type IacReport } from "../iac/index.ts";
+import { AI_RULES, AI_KIND_LABEL, AI_REASONS, scanAiSurface, type AiSurfaceReport, type SurfaceKind } from "../aisurface/index.ts";
 import { XDEFEND_OFFER } from "../defend/add-xdefend.ts";
 
 export type ConsentAnswer = "allow" | "not_now" | "dismissed";
@@ -40,6 +41,8 @@ export interface AppCheckDeps {
   onNotice?: (line: string) => void;
   /** Infrastructure as code (engine/src/iac): local only, never sent. false = skip; a function = test seam. */
   iac?: false | ((repoTop: string) => Promise<IacReport>);
+  /** The AI attack surface (engine/src/aisurface): local only, never sent. false = skip; a function = test seam. */
+  aiSurface?: false | ((repoTop: string) => Promise<AiSurfaceReport>);
 }
 
 /** A route a local code check flagged (mapper `localChecks`): read from code on this machine, never sent. */
@@ -66,6 +69,8 @@ export interface AppCheckResult {
   sentLog: string | null;
   /** Infrastructure as code read on this machine: "detected, not proven", never sent (null = not run or failed). */
   infra?: IacReport | null;
+  /** The AI attack surface read on this machine (engine/src/aisurface): local only, never sent. */
+  ai?: AiSurfaceReport | null;
 }
 
 const SEV_ORDER: Severity[] = ["critical", "high", "medium", "low"];
@@ -212,6 +217,8 @@ export async function runAppCheck(repoTop: string, deps: AppCheckDeps): Promise<
   const facts = await mapper.map(repoTop);
   const built = buildSummary(facts, { repoTag: tag });
   // infrastructure as code: read locally after the summary is built, from its own module; it never touches `built`
+  const ai = deps.aiSurface === false ? null : await (deps.aiSurface ?? (async (top: string) => scanAiSurface(await resolveRepo(top))))(repoTop)
+    .catch((): AiSurfaceReport => ({ filesRead: 0, entries: [], findings: [], notUnderstood: [{ file: ".", reason: "reader_failed" }] }));
   const infra = deps.iac === false ? null : await (deps.iac ?? (async (top: string) => scanIac(await resolveRepo(top))))(repoTop).catch(() => null);
 
   // Coverage: the mapper's not-understood list (minus its own cap entries: buildSummary applies the caps and lists
@@ -289,14 +296,14 @@ export async function runAppCheck(repoTop: string, deps: AppCheckDeps): Promise<
         }
         return {
           mode: "online", offlineWhy: null, consent, picture, checked: res.answer.coverage.routesChecked, areas: res.answer.coverage.areas,
-          findings, notAssessed, closing, tips: noTips ? [] : tips, sentLog, infra,
+          findings, notAssessed, closing, tips: noTips ? [] : tips, sentLog, infra, ai,
         };
       }
       why = res.why;
     }
   }
   const findings = [...baselineFindings(built.summary).map((f) => toReport(f, "baseline")).filter((f): f is ReportFinding => f !== null), ...local].sort(sortF);
-  return { mode: "offline", offlineWhy: why, consent, picture, checked: built.summary.routes.length, areas: null, findings, notAssessed, closing: [], tips: noTips ? [] : clientTips(findings, picture, liveRoutes), sentLog, infra };
+  return { mode: "offline", offlineWhy: why, consent, picture, checked: built.summary.routes.length, areas: null, findings, notAssessed, closing: [], tips: noTips ? [] : clientTips(findings, picture, liveRoutes), sentLog, infra, ai };
 }
 
 // ---- rendering ----
@@ -373,7 +380,28 @@ export function renderReport(r: AppCheckResult, esc: Escapers = PLAIN): string {
     }
     L.push("");
   }
+  const ai = r.ai;
+  if (ai && (ai.entries.length > 0 || ai.notUnderstood.length > 0)) {
+    const n = (k: SurfaceKind) => ai.entries.filter((e) => e.kind === k).length;
+    L.push(`6. AI attack surface: ${n("model_call")} model call(s), ${n("agent_tool")} agent tool(s), ${n("retrieval")} retrieval source(s); ${ai.findings.length} possible`);
+    for (const f of ai.findings) {
+      const rule = AI_RULES[f.rule];
+      L.push(`   [possible]  ${esc.code(`${f.file}:${f.line}`)}  ${f.sink} at line ${f.sinkLine}${f.guarded ? " (a guard was seen: rated lower, still listed)" : ""}`);
+      L.push(`           ${esc.text(rule.title)} (${rule.cwe}, ${f.rule})`);
+      L.push("           Fix:");
+      rule.fix.forEach((x, i) => L.push(`             ${i + 1}. ${esc.text(x)}`));
+    }
+    for (const e of ai.entries.slice(0, NA_SHOWN)) L.push(`   ${AI_KIND_LABEL[e.kind]} (${e.family})  ${esc.code(`${e.file}:${e.line}`)}`);
+    if (ai.entries.length > NA_SHOWN) L.push(`   ... and ${ai.entries.length - NA_SHOWN} more (all of them are in the export files)`);
+    if (ai.notUnderstood.length) {
+      L.push(`   Not understood: ${ai.notUnderstood.length}`);
+      for (const a of ai.notUnderstood.slice(0, NA_SHOWN)) L.push(`   ${esc.code(`${a.file}${a.line ? `:${a.line}` : ""}`)}  ${AI_REASONS[a.reason] ?? a.reason}`);
+      if (ai.notUnderstood.length > NA_SHOWN) L.push(`   ... and ${ai.notUnderstood.length - NA_SHOWN} more`);
+    }
+    L.push("");
+  }
   L.push("Suspected means it looks weak in the code; nothing was attacked or proven.");
+  if (ai && ai.findings.length) L.push("Possible (AI) means an AI tool, retrieval or model call shares a file with a dangerous call; nothing was attacked or proven, and nothing about it was sent.");
   if (inf && inf.findings.length) L.push("Detected (infrastructure) means a setting in a file looks exposed; nothing was attacked or proven, and nothing about it was sent.");
   if (r.sentLog) L.push("", `What was sent to the brain: ${esc.code(r.sentLog)} (no code, no file names, no route names)`);
   if (r.mode === "offline" && r.offlineWhy === "consent" && r.consent !== "off") L.push("", CONSENT_FALLBACK);

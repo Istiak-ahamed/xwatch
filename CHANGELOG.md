@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `xwatch check`: the AI attack surface (section 6 + every export format): every model call (OpenAI, Anthropic, Gemini,
+  Bedrock, LangChain, LlamaIndex, Vercel AI SDK), agent tool and retrieval source (vector stores, retrievers, loaders)
+  in any language XWatch reads. A tool, retrieval or model call in a file with a dangerous call (command, code, SQL,
+  file, network, HTML) is listed as possible (CWE-1426 / CWE-1427); a guard lowers it, never removes it; an AI import
+  with no recognised call is "Not understood". Local only, never sent.
 - Exports: opt-in direct upload, `--upload securityhub,scc` on `xwatch check` / `xwatch scan` (needs `--format asff` /
   `scc`). AWS Security Hub BatchImportFindings in calls of 1-100 (SigV4 signed with your own AWS login from env or the
   shared credentials file; no AWS SDK) and Google SCC findings.patch (your own token or ADC file). `xwatch check --upload`

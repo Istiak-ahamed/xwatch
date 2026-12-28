@@ -24,7 +24,8 @@ import type { BrainEndpoint, FetchLike } from "../brain/client.ts";
 import { loadOrCreateInstall, repoTagFor, rootCommit } from "../brain/identity.ts";
 import { xwatchHome, assertOutsideRepos } from "../brain/sent-log.ts";
 import { refuseOutputsInside } from "../util/outside-repo.ts";
-import { exportArgsFrom, ExportArgsError, EXPORT_USAGE, EXPORT_VALUE_FLAGS, EXPORT_BOOL_FLAGS, fromCheck, writeExports, exportRepoId, uploadExports, describeUpload, type ExportArgs } from "../export/index.ts";
+import { exportArgsFrom, ExportArgsError, EXPORT_USAGE, EXPORT_VALUE_FLAGS, EXPORT_BOOL_FLAGS, fromCheck, writeExports, exportRepoId, uploadExports, describeUpload, fromLocal, type ExportArgs } from "../export/index.ts";
+import { aiSurfaceFindings } from "../aisurface/index.ts";
 import type { UploadDeps } from "../export/upload.ts";
 import { PACKAGE_VERSION } from "../version.ts";
 
@@ -116,7 +117,8 @@ export async function runCheck(argv: readonly string[], env: { [k: string]: stri
       io.stdout(renderReport(r, PLAIN));
       if (args.export) {
         const repoId = await exportRepoId(args.export, repo.top, env, (l) => io.stderr(`xwatch check: note: ${l}\n`));
-        const list = fromCheck(shownFindings(r), { repoId });
+        // the AI attack surface goes in too: the terminal printed it (section 6), from the same function
+        const list = [...fromCheck(shownFindings(r), { repoId }), ...fromLocal(aiSurfaceFindings(r.ai), { repoId })];
         const now = seams.now ? new Date(seams.now()) : new Date();
         const written = await writeExports(list, args.export, { repoTop: repo.top, repoId, toolVersion: PACKAGE_VERSION, sarifCategory: "xwatch-check/", now, run: "check" });
         io.stderr(`xwatch check: wrote ${written.length} export file(s): ${written.join(", ") || "none (no findings for ASFF)"}\n`);
