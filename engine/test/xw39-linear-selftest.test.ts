@@ -9,7 +9,7 @@ const quadratic = (n: number) => () => { let s = 0; for (let i = 0; i < n; i++) 
 
 test("W13A-3 selftest: a quadratic stand-in FAILS the growth check at 2x and 4x, a linear one passes", () => {
   for (const g of [2, 4]) {
-    const q = growth(quadratic(6_000), quadratic(6_000 * g), g, 3);
+    const q = growth(quadratic(5_000), quadratic(5_000 * g), g, 3);
     assert.ok(!q.ok, `quadratic must fail: ${q.msg}`);
     const l = growth(linear(8_000_000), linear(8_000_000 * g), g, 3);
     assert.ok(l.ok, `linear must pass: ${l.msg}`);
