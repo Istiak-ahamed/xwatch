@@ -368,6 +368,26 @@ export function pyManifestSpecs(kind: string, t: string, add: (s: string) => voi
   tomlRequirements(t, add);
 }
 
+/** W12C-2 (AUTO-SEC-W12C 3, REVIEW-XW-PR47 MEDIUM): the FUNCTIONS a PHP file declares (exact case), never a method: a named
+ *  `function NAME(` with no class / trait / interface / enum body open around it (one pass over the masked text; a function
+ *  inside `if (!function_exists(..)) { }`, a namespace block or another function body is still a function). A brace opens a
+ *  class-like body when its statement (the text since the last `;` `{` `}`) holds one of those keywords: a doubtful brace is
+ *  taken for a class (a function read as a method only keeps a call listed, never quiet). */
+export function phpFunctions(m: string): Set<string> {
+  const out = new Set<string>();
+  const stack: boolean[] = [];
+  let inClass = 0, stmt = 0;
+  const FN = /(?<![\w$:>])function[ \t\r\n]+&?[ \t\r\n]*([A-Za-z_]\w*)[ \t\r\n]*\(/giy;
+  const CLASSY = /(?<![\w$:>\\])(?:class|trait|interface|enum)(?![\w$])/i;
+  for (let i = 0; i < m.length; i++) {
+    const c = m[i];
+    if (c === "{") { const k = CLASSY.test(m.slice(stmt, i)); stack.push(k); if (k) inClass++; stmt = i + 1; }
+    else if (c === "}") { if (stack.pop()) inClass--; stmt = i + 1; }
+    else if (c === ";") stmt = i + 1;
+    else if ((c === "f" || c === "F") && inClass === 0) { FN.lastIndex = i; const x = FN.exec(m); if (x) out.add(x[1]); }
+  }
+  return out;
+}
 export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => string | undefined, prepared: (p: string, lang: SinkLang) => HelperFile | undefined, budget = MAX_XWORK, missing: { paths?: readonly string[]; truncated?: boolean } = {}): Linker {
   /** XW39B (review XW39 2): project files never read (the reader's caps / size limit / links) and a truncated listing */
   const skippedPaths = missing.paths ?? [], truncated = missing.truncated === true;
@@ -1219,14 +1239,14 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
   };
   /** W11G-4 (AUTO-SEC 11): what a PHP file opened for an autoload match declares: its namespaces (phpNamespaces) and its
    *  class-like names (class / trait / interface / enum, exact case), read once per file and charged to the work budget */
-  const phpDeclCache = new WeakMap<HelperFile, { ns: string[]; classes: Set<string> }>();
-  const phpDecl = (f: HelperFile): { ns: string[]; classes: Set<string> } => {
+  const phpDeclCache = new WeakMap<HelperFile, { ns: string[]; classes: Set<string>; fns: Set<string> }>();
+  const phpDecl = (f: HelperFile): { ns: string[]; classes: Set<string>; fns: Set<string> } => {
     let d = phpDeclCache.get(f);
     if (!d) {
       work -= f.masked.length;
       const classes = new Set<string>();
       for (const m of f.masked.matchAll(/(?<![\w$:>])(?:class|trait|interface|enum)[ \t\r\n]+([A-Za-z_]\w*)/gi)) classes.add(m[1]);
-      phpDeclCache.set(f, (d = { ns: phpNamespaces(f.masked), classes }));
+      phpDeclCache.set(f, (d = { ns: phpNamespaces(f.masked), classes, fns: phpFunctions(f.masked) }));
     }
     return d;
   };
@@ -1396,7 +1416,8 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
         // W12C (list 55): the pool is searched BEFORE the autoload `files` entries, on the budget main gives it
         const clears = (file: HelperFile, real: string, fqs: string[]) => {
           const d = phpDecl(file);
-          const has = kind === "class" ? d.classes.has(real) : true;
+          // W12C-2 (AUTO-SEC-W12C 3): a function is cleared only by a file declaring that FUNCTION (a method of the name is not it)
+          const has = kind === "class" ? d.classes.has(real) : d.fns.has(real);
           for (let i = fqs.length - 1; i >= 0; i--) {
             const fq = fqs[i];
             if (fq.slice(fq.lastIndexOf("\\") + 1) === real && has && d.ns.length <= 1 && (d.ns[0] ?? "") === fq.slice(0, Math.max(0, fq.lastIndexOf("\\")))) fqs.splice(i, 1);
@@ -1438,8 +1459,10 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
               } else {
                 if (!definesName(file, lang, c.real)) continue;
                 add(file, c.real);
-                const dn = phpDecl(file).ns;
-                if (dn.length <= 1 && (dn[0] ?? "") === c.fns) exact = true;
+                // W12C-2 (AUTO-SEC-W12C 3, REVIEW-XW-PR47 MEDIUM): exact only for a FUNCTION of the name in c's namespace; a
+                // class / trait / interface / enum method of the name is followed but leaves the candidate listed (was quiet)
+                const dd = phpDecl(file);
+                if (dd.fns.has(c.real) && dd.ns.length <= 1 && (dd.ns[0] ?? "") === c.fns) exact = true;
               }
             }
             if (!exact) (kind === "class" ? pending : fns0).push(c.fq);

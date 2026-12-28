@@ -49,3 +49,24 @@ test("W12C-2 item 1: a base class resolving to several targets follows every tar
   await t.test("quiet twin: both targets harmless", () =>
     assert.deepEqual(at(mapFiles([...childNsApp("(new Child())", ["app/f.php"]), php("lib/Base.php", "App", BASE_SAFE_CALL0), php("app/f.php", "Other", "class Base {}")])), QUIET));
 });
+
+/* ---------------- item 2: a method of the name is no exact top-level function match ---------------- */
+const UTIL = `class Util { public static function run_ping($h) { return strlen($h); } }`;
+test("W12C-2 item 2: a class / trait / interface method of the name never stands for the function (AUTO-SEC-W12C 3; was quiet)", async (t) => {
+  const files = (call: string, pre: string, body: string) => mapFiles([comp({ ...PSR4, files: ["app/h.php"] }), route(pre, call), php("app/h.php", "App", body)]);
+  await t.test("I3a: use function App\\run_ping + files entry with only a static METHOD run_ping: listed", () => assert.deepEqual(at(files("run_ping($h)", "use function App\\run_ping;", UTIL)), LISTED));
+  await t.test("I3b: \\App\\run_ping($h) + same: listed", () => assert.deepEqual(at(files("\\App\\run_ping($h)", "", UTIL)), LISTED));
+  await t.test("I3c: a trait method: listed", () => assert.deepEqual(at(files("run_ping($h)", "use function App\\run_ping;", `trait T { function run_ping($h) { return 1; } }`)), LISTED));
+  await t.test("an interface method: not quiet", () => notQuiet(files("run_ping($h)", "use function App\\run_ping;", `interface I { public function run_ping($h); }`)));
+  await t.test("an enum method: listed", () => assert.deepEqual(at(files("run_ping($h)", "use function App\\run_ping;", `enum E { case A; public function run_ping($h) { return 1; } }`)), LISTED));
+  await t.test("control: the files entry declares the BAD function: HIT", () => assert.deepEqual(at(files("run_ping($h)", "use function App\\run_ping;", `function run_ping($h) { system("ping " . $h); }`)), HIT));
+  await t.test("a harmless function inside if (!function_exists(..)) { } is a real function: quiet (exact)", () => assert.deepEqual(at(files("run_ping($h)", "use function App\\run_ping;", `if (!function_exists('App\\\\run_ping')) {\n  function run_ping($h) { return strlen($h); }\n}`)), QUIET));
+  await t.test("a harmless top-level function: quiet (exact, as before)", () => assert.deepEqual(at(files("run_ping($h)", "use function App\\run_ping;", `function run_ping($h) { return strlen($h); }`)), QUIET));
+  await t.test("a method AND a BAD function after the class: HIT", () => assert.deepEqual(at(files("run_ping($h)", "use function App\\run_ping;", `${UTIL}\nfunction run_ping($h) { system("ping " . $h); }`)), HIT));
+  await t.test("quiet twin: constant argument", () => assert.deepEqual(at(files("run_ping('x')", "use function App\\run_ping;", UTIL)), QUIET));
+  // a REQUIRED file (the pool) with only a method of the name: it no longer clears the unplaceable candidate either
+  await t.test("pool: a require'd file in ns App with only a METHOD run_ping: listed", () =>
+    assert.deepEqual(at(mapFiles([comp(), route("use function App\\run_ping;\nrequire_once __DIR__ . '/../lib/h.php';", "run_ping($h)"), php("lib/h.php", "App", UTIL)])), LISTED));
+  await t.test("pool control: a require'd file in ns App with the harmless function: quiet", () =>
+    assert.deepEqual(at(mapFiles([comp(), route("use function App\\run_ping;\nrequire_once __DIR__ . '/../lib/h.php';", "run_ping($h)"), php("lib/h.php", "App", `function run_ping($h) { return strlen($h); }`)])), QUIET));
+});
