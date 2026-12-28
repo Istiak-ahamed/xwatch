@@ -65,3 +65,4 @@ test("W12C-51: a skipped project folder named vendor (app/vendor/) is project co
   await t.test("root vendor/acme/x.php skipped: still vendor (quiet, as on main)", () => assert.deepEqual(at(mapFiles(fx(), sk("vendor/acme/x.php"))), QUIET));
   await t.test("quiet twin: constant", () => assert.deepEqual(at(mapFiles(fx("'x'"), sk("app/vendor/helpers.php"))), QUIET));
 });
+

@@ -29,7 +29,8 @@ import { prepareCs } from "./lang/dotnet/source.ts";
 
 /** foreign files one scan may prepare for cross-file following, and their total size: past either, listed. */
 export const MAX_XFILES = 256, MAX_XBYTES = 16 * 1024 * 1024;
-/** W12C (list 55): the work one PHP name's autoload `files` search may spend (its own budget: the shared one is restored) */
+/** W12C (list 55): the work all PHP autoload `files` searches of one scan may spend (their own budget: the shared one, and the
+ *  file / byte counters, are restored after each search) */
 const MAX_XWORK_FILES = 4 * 1024 * 1024;
 /** XW33C item 4: the linker's own work budget: each file's declared-name pass costs its length, each file or target a
  *  lookup visits costs 1. Once spent, a lookup is "over_budget" (listed when the call carries input). */
@@ -371,7 +372,7 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
   /** XW39B (review XW39 2): project files never read (the reader's caps / size limit / links) and a truncated listing */
   const skippedPaths = missing.paths ?? [], truncated = missing.truncated === true;
   const baseOf = (p: string) => p.slice(p.lastIndexOf("/") + 1);
-  let files = 0, bytes = 0, work = budget;
+  let files = 0, bytes = 0, work = budget, afWork = MAX_XWORK_FILES;
   const seenForeign = new Set<string>();
   /** a foreign file for the follower: counted against the scan budget the first time it is read */
   const open = (p: string, lang: SinkLang): HelperFile | "unresolved" | "over_budget" => {
@@ -1417,9 +1418,11 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
         // runs on its own budget (the shared work budget is restored after it), so later calls read as on main
         const fns0: string[] = [];
         if (viaFiles.length) {
-          const w0 = work;
-          work = Math.min(work, MAX_XWORK_FILES);
+          // its own scan-level budget (afWork) and the shared file / byte counters restored after it: the search never
+          // makes a later read over_budget (a zero-arg helper there would go quiet)
           const idx = psrIndex(), info = phpNs();
+          const w0 = work, f0 = files, b0 = bytes;
+          work = afWork;
           for (const c of viaFiles) {
             let exact = c.placed;
             if (kind !== "class" && info.psrBroken) { miss ??= "unresolved"; continue; }
@@ -1441,7 +1444,7 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
             }
             if (!exact) (kind === "class" ? pending : fns0).push(c.fq);
           }
-          work = w0;
+          afWork = work; work = w0; files = f0; bytes = b0;
         }
         // a pool hit clears an unplaceable candidate only with an exact FQCN match (AUTO-SEC 11)
         for (const { file, real } of poolFiles) { clears(file, real, pending); clears(file, real, fns0); }
