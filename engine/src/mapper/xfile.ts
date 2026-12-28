@@ -1315,8 +1315,13 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
           return pr === "over_budget" || (Array.isArray(pr) && pr.length) ? pr : "unresolved";
         }
         // W11G-3 (AUTO-SEC 8): names compare in their exact case on both sides (never folded: list item 52). A name that
-        // matches a `use` only in another case is a name PHP may bind to that `use`: listed, never answered by another file
-        if (!fqs && (kind === "class" ? !l.phpUsesExact.has(name) && l.phpUses.has(name.toLowerCase()) : l.phpFnLower.has(name.toLowerCase()) && !l.phpUsesExact.has(`\0${name}`))) return "unresolved";
+        // matches a `use` only in another case is a name PHP may bind to that `use`: listed, never quiet.
+        // W11G-6 (VERIFY-XW-PR46-R3 X2..X9b): the require'd / included pool is searched first (main's reading: a required
+        // helper of that exact name is followed); only when the pool has no hit is the case-only name listed
+        if (!fqs && (kind === "class" ? !l.phpUsesExact.has(name) && l.phpUses.has(name.toLowerCase()) : l.phpFnLower.has(name.toLowerCase()) && !l.phpUsesExact.has(`\0${name}`))) {
+          const pr = poolFind(name);
+          return pr === "over_budget" || (Array.isArray(pr) && pr.length) ? pr : "unresolved";
+        }
         // W11G-4 (F2, F3): the candidates are the bound names (a `use`, every qualified name of that short name) PLUS the
         // unqualified call's own resolution: the own-namespace class when no exact `use` names it (F3: `Sub\Pinger::run()`
         // no longer hides `new Pinger` of the file's namespace), and the require'd / included pool (below, always: F2's
