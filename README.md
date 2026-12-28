@@ -326,7 +326,9 @@ the helper is reached through:
   `from .x import *` (also through another wildcard);
 - **Go:** functions in the other files of the same package, and packages of the same module (`go.mod`), named by
   their `package` clause, and `.` dot imports;
-- **PHP:** functions in a file pulled in with `require` / `include` (`_once` too) of a literal path;
+- **PHP:** functions in a file pulled in with `require` / `include` (`_once` too) of a literal path, and classes and
+  functions Composer autoloads (`use App\Pinger;` then `new Pinger($h)` or `Pinger::run($h)`, `use function`) through
+  the composer.json PSR-4 / PSR-0 map and autoload `files`, each composer.json of a monorepo on its own;
 - **Ruby:** methods in a file pulled in with `require_relative`, with or without brackets (`run_ping h`);
 - **C#:** a static helper in another project file named by its type (`Svc.Wrap(h)`, `App.Svc.Wrap(h)`) or brought in
   with `using static`, from controllers and minimal-API lambdas, a method on an injected field, property or constructor
@@ -341,8 +343,20 @@ Composer autoloader, are not listed). A chain past 2 file hops, or past the scan
 16 MB), is listed as over_budget. A class from another file whose constructor (`constructor`, `__init__`,
 `__construct`) only stores values is inert; one whose constructor makes calls is followed like a helper. A type of the
 same name never hides a value. Library imports are not followed. Not followed across files yet: Java / Kotlin
-same-package classes, PHP classes autoloaded through composer.json PSR-4, Rust modules, and
-method calls on an instance created in the handler (`repo = new Repo(); repo.find(id)`).
+same-package classes, Rust modules and method calls on an instance created in the handler
+(`repo = new Repo(); repo.find(id)`).
+
+Known gaps (0.2.11):
+- **PHP names in another case.** PHP matches class, function and method names in any case; XWatch matches them
+  exactly, so `new pinger($h)`, `Run_Ping($h)` or `PINGER::Run($h)` for a `class Pinger` / `function run_ping` is
+  not followed.
+- **Python constructors through a base in another file.** `super().__init__(..)` into a base class defined in
+  another project file, and `__post_init__` / `__new__`, are not followed.
+- **Composer vendor edge cases.** A stray `composer.json` inside a project folder (for example `app/composer.json`)
+  makes `app/vendor/` count as Composer's vendor folder, so it is not read. PHP files in a `vendor` folder that is
+  not Composer's count toward the 4,000-file PHP read cap. In a project with more than 256 autoload `files`
+  entries, a helper that takes no arguments and is defined past the 256th entry is quiet (one that is passed
+  request input is listed as over_budget).
 
 ## Add it to your coding agent
 
