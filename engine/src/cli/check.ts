@@ -24,6 +24,7 @@ import type { BrainEndpoint, FetchLike } from "../brain/client.ts";
 import { loadOrCreateInstall, repoTagFor, rootCommit } from "../brain/identity.ts";
 import { xwatchHome, assertOutsideRepos } from "../brain/sent-log.ts";
 import { refuseOutputsInside } from "../util/outside-repo.ts";
+import { closeScope } from "../export/close-scope.ts";
 import { exportArgsFrom, ExportArgsError, EXPORT_USAGE, EXPORT_VALUE_FLAGS, EXPORT_BOOL_FLAGS, fromCheck, writeExports, exportRepoId, uploadExports, describeUpload, fromLocal, type ExportArgs } from "../export/index.ts";
 import { aiSurfaceFindings, type AiSurfaceReport } from "../aisurface/index.ts";
 import type { UploadDeps } from "../export/upload.ts";
@@ -141,8 +142,11 @@ export async function runCheck(argv: readonly string[], env: { [k: string]: stri
         io.stderr(`xwatch check: wrote ${written.length} export file(s): ${written.join(", ") || "none (no findings for ASFF)"}\n`);
         if (args.export.upload) {
           // opt-in only: without --upload no cloud call is made. Closing fixed findings fails closed (export/upload.ts).
+          // closing happens only on the default branch (or with --close-fixed), never on a pull-request run
+          const scope = await closeScope(env, args.export.closeFixed === true);
           const close = args.export.onlyProven
             ? { enabled: false, why: "--only-proven sends proven findings only, so nothing was closed" }
+            : !scope.ok ? { enabled: false, why: scope.why }
             : { enabled: true, notAssessedFiles: closeKeepFiles(r), offline: r.mode === "offline", checked: r.checked, incomplete: aiIncomplete(r.ai) };
           const rs = await uploadExports(list, args.export, { repoId, run: "check", now, toolVersion: PACKAGE_VERSION, close }, { env, homedir: seams.homedir, ...seams.upload });
           if (!describeUpload(rs, (l) => io.stderr(`xwatch check: ${l}\n`))) return 2;

@@ -5,7 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer, type IncomingMessage } from "node:http";
-import { mkdtempSync, mkdirSync, writeFileSync, realpathSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
@@ -16,8 +16,15 @@ import { uploadExports, describeUpload, securityHubHost, type ClosePolicy } from
 import { fromLocal, type LocalFinding } from "../src/export/model.ts";
 import { exportArgsFrom, ExportArgsError, type ExportArgs } from "../src/export/args.ts";
 import { runCheck } from "../src/cli/check.ts";
+import { closeScope, pullRequestRun } from "../src/export/close-scope.ts";
 
 const NOW = new Date("2026-12-29T10:00:00Z");
+/** A GitHub Actions run of `event` on refs/heads/<ref>, whose repository's default branch is main. */
+function ghPush(dir: string, ref: string, event = "push"): Record<string, string> {
+  const p = join(dir, `event-${Math.random()}.json`);
+  writeFileSync(p, JSON.stringify({ repository: { default_branch: "main" } }));
+  return { GITHUB_ACTIONS: "true", GITHUB_EVENT_NAME: event, GITHUB_REF: `refs/heads/${ref}`, GITHUB_EVENT_PATH: p };
+}
 const REPO = "acme/shop";
 const ENV_AWS = { AWS_ACCESS_KEY_ID: "AKIDTEST", AWS_SECRET_ACCESS_KEY: "secret", AWS_SESSION_TOKEN: "tok" };
 
@@ -252,7 +259,7 @@ test("xwatch check --upload: closes a vanished finding on a full run, and closes
     return app;
   };
   const full = mk("full", true), noRoutes = mk("none", false);
-  const env = { XWATCH_HOME: join(tmp, "home"), XWATCH_NO_TIPS: "1", ...ENV_AWS };
+  const env = { XWATCH_HOME: join(tmp, "home"), XWATCH_NO_TIPS: "1", ...ENV_AWS, ...ghPush(tmp, "main") };
   const failed = async () => ({ filesRead: 0, entries: [], findings: [], notUnderstood: [{ file: ".", reason: "reader_failed" as const }] });
   const capped = async () => ({ filesRead: 1, entries: [{ kind: "model_call" as const, family: "openai", file: "a.ts", line: 1 }], findings: [], notUnderstood: [{ file: "b.ts", reason: "file_cap" as const }] });
   for (const [app, aiSurface, closes] of [[full, undefined, true], [full, failed, false], [full, capped, false], [noRoutes, undefined, false]] as const) {
@@ -267,4 +274,75 @@ test("xwatch check --upload: closes a vanished finding on a full run, and closes
       if (!closes) assert.match(err.join(""), /nothing was closed/);
     } finally { await m.close(); }
   }
+});
+
+test("close scope: only the default branch (or --close-fixed) closes; a pull-request run never does, not even with --close-fixed", async () => {
+  const tmp = realpathSync(mkdtempSync(join(tmpdir(), "xw-scope-")));
+  const ok = async (env: Record<string, string | undefined>, flag = false) => (await closeScope(env, flag)).ok;
+  assert.equal(await ok(ghPush(tmp, "main")), true);
+  assert.equal(await ok({ ...ghPush(tmp, "main"), GITHUB_EVENT_NAME: "schedule" }), true);
+  assert.equal(await ok(ghPush(tmp, "feature")), false);
+  assert.equal(await ok(ghPush(tmp, "main", "pull_request")), false);
+  assert.equal(await ok(ghPush(tmp, "main", "pull_request"), true), false); // never on a PR, even with the flag
+  assert.equal(await ok(ghPush(tmp, "main", "pull_request_target"), true), false);
+  assert.equal(await ok({ ...ghPush(tmp, "main"), GITHUB_EVENT_PATH: join(tmp, "missing.json") }), false); // unknown default branch
+  assert.equal(await ok({ ...ghPush(tmp, "main"), GITHUB_EVENT_PATH: undefined }), false);
+  assert.equal(await ok({ GITLAB_CI: "true", CI_COMMIT_BRANCH: "main", CI_DEFAULT_BRANCH: "main" }), true);
+  assert.equal(await ok({ GITLAB_CI: "true", CI_COMMIT_BRANCH: "fix", CI_DEFAULT_BRANCH: "main" }), false);
+  assert.equal(await ok({ GITLAB_CI: "true", CI_DEFAULT_BRANCH: "main", CI_PIPELINE_SOURCE: "merge_request_event" }, true), false);
+  assert.equal(await ok({}), false); // a run outside CI: unknown ref
+  assert.equal(await ok({}, true), true); // ... unless the caller says it is the default branch's full run
+  for (const env of [{ BITBUCKET_PR_ID: "4" }, { TF_BUILD: "True", BUILD_REASON: "PullRequest" }, { CIRCLE_PULL_REQUEST: "https://x/1" }, { BUILDKITE_PULL_REQUEST: "7" }, { JENKINS_URL: "j", CHANGE_ID: "3" }]) {
+    assert.ok(pullRequestRun(env), JSON.stringify(env));
+    assert.equal(await ok(env, true), false, JSON.stringify(env));
+  }
+  assert.equal(pullRequestRun({ BUILDKITE_PULL_REQUEST: "false" }), undefined);
+  assert.throws(() => exportArgsFrom(new Map<string, string | boolean>([["--format", "asff"], ["--out", "/o"], ["--asff-account", "123456789012"], ["--asff-region", "eu-west-1"], ["--close-fixed", true]]), "/", {}), /--close-fixed needs --upload/);
+});
+
+/** A Security Hub that remembers: imports upsert by Id (RecordState from the body, else ACTIVE); GetFindings lists ACTIVE ones. */
+function statefulHub() {
+  const store = new Map<string, Record<string, any>>();
+  const handler = (s: Seen) => {
+    if (s.url === "/findings/import") {
+      for (const f of s.body.Findings as Record<string, any>[]) store.set(f.Id, { ...f, RecordState: f.RecordState ?? "ACTIVE" });
+      return { body: { SuccessCount: s.body.Findings.length, FailedCount: 0, FailedFindings: [] } };
+    }
+    if (s.url === "/findings") return { body: { Findings: [...store.values()].filter((f) => f.RecordState === "ACTIVE") } };
+    return { status: 404, body: {} };
+  };
+  return { store, handler };
+}
+
+test("xwatch check --upload: a pull-request run closes nothing, and a later PR run that deletes the file leaves the default branch's finding open", async () => {
+  const tmp = realpathSync(mkdtempSync(join(tmpdir(), "xw-pr-")));
+  const app = join(tmp, "app");
+  mkdirSync(app);
+  writeFileSync(join(app, "package.json"), JSON.stringify({ name: "a", dependencies: { express: "4.0.0", ai: "4.0.0" } }));
+  writeFileSync(join(app, "server.js"), "const express = require('express');\nconst app = express();\napp.get('/x', (req, res) => res.send('ok'));\napp.listen(3000);\n");
+  writeFileSync(join(app, "agent.ts"), "import { generateText } from 'ai';\nexport const go = (p: string) => generateText({ model, prompt: p });\n");
+  execFileSync("git", ["init", "-q"], { cwd: app });
+  const h = statefulHub();
+  const m = await mock(h.handler);
+  try {
+    const run = async (extraEnv: Record<string, string>, flags: string[] = []) => {
+      const err: string[] = [];
+      const argv = ["--repo", app, "--repo-id", "acme/shop", "--format", "asff", "--out", join(tmp, `o-${Math.random()}`), "--asff-account", "123456789012", "--asff-region", "eu-west-1", "--upload", "securityhub", ...flags];
+      const code = await runCheck(argv, { XWATCH_HOME: join(tmp, "home"), XWATCH_NO_TIPS: "1", ...ENV_AWS, ...extraEnv }, { stdout: () => {}, stderr: (s) => { err.push(s); }, cwd: tmp }, { homedir: () => tmp, upload: { endpoints: { securityhub: m.url } } });
+      assert.equal(code, 0, err.join(""));
+      return err.join("");
+    };
+    const active = () => [...h.store.values()].filter((f) => f.RecordState === "ACTIVE" && /agent\.ts/.test(JSON.stringify(f.Resources)));
+    await run(ghPush(tmp, "main")); // the default branch imports F
+    assert.ok(active().length >= 1, "F imported");
+    const before = active().map((f) => f.Id).sort();
+    assert.match(await run(ghPush(tmp, "main", "pull_request")), /pull_request run never closes findings/); // a PR re-imports F
+    rmSync(join(app, "agent.ts")); // a later PR deletes F's file
+    assert.match(await run(ghPush(tmp, "main", "pull_request"), ["--close-fixed"]), /nothing was closed|never closes/);
+    assert.deepEqual(active().map((f) => f.Id).sort(), before, "F is still open after PR runs");
+    assert.match(await run(ghPush(tmp, "feature")), /not on the default branch \(main\)/);
+    assert.deepEqual(active().map((f) => f.Id).sort(), before, "a feature-branch push closes nothing either");
+    await run(ghPush(tmp, "main")); // the default branch itself no longer has it: now it closes
+    assert.deepEqual(active(), []);
+  } finally { await m.close(); }
 });

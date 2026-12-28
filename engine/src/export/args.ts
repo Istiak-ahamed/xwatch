@@ -6,6 +6,7 @@
  *          (the partition defaults to the one the region belongs to, and a mismatch is refused)
  *          (or XWATCH_ASFF_ACCOUNT, XWATCH_ASFF_REGION / AWS_REGION / AWS_DEFAULT_REGION, XWATCH_ASFF_PARTITION)
  *   UPLOAD (opt-in, your own cloud login): --upload securityhub|scc[,…]  (needs --format asff / scc respectively)
+ *          [--close-fixed]  (check only: close fixed findings on a run the CI does not name as the default branch)
  *   SCC:   --scc-source organizations/<o>/sources/<s> [--scc-resource <full resource name>]  (or XWATCH_SCC_SOURCE)
  *
  * Nothing about the cloud is guessed: a format whose account, region or source is missing is refused (exit 2).
@@ -17,10 +18,10 @@ export const FORMATS = ["sarif", "asff", "ocsf", "scc", "sentinel"] as const;
 export type Format = (typeof FORMATS)[number];
 
 export const EXPORT_VALUE_FLAGS = ["--format", "--out", "--repo-id", "--asff-account", "--asff-region", "--asff-partition", "--asff-product-arn", "--scc-source", "--scc-resource", "--upload"] as const;
-export const EXPORT_BOOL_FLAGS = ["--only-proven"] as const;
+export const EXPORT_BOOL_FLAGS = ["--only-proven", "--close-fixed"] as const;
 
 export const EXPORT_USAGE =
-  "[--format sarif|asff|ocsf|scc|sentinel[,…] --out <dir> [--only-proven] [--repo-id id] [--asff-account n --asff-region r] [--scc-source organizations/o/sources/s] [--upload securityhub,scc]]";
+  "[--format sarif|asff|ocsf|scc|sentinel[,…] --out <dir> [--only-proven] [--repo-id id] [--asff-account n --asff-region r] [--scc-source organizations/o/sources/s] [--upload securityhub,scc [--close-fixed]]]";
 
 export class ExportArgsError extends Error {}
 
@@ -33,6 +34,8 @@ export interface ExportArgs {
   scc?: { source: string; resource?: string };
   /** opt-in direct upload with the customer's own cloud login (export/upload.ts); absent = no cloud call at all. */
   upload?: ("securityhub" | "scc")[];
+  /** `--close-fixed`: this run is the default branch's full check, so it may close fixed findings (close-scope.ts). */
+  closeFixed?: boolean;
 }
 
 const PARTITIONS = new Set(["aws", "aws-cn", "aws-us-gov", "aws-eusc"]);
@@ -115,6 +118,10 @@ export function exportArgsFrom(seen: Seen, cwd: string, env: Env): ExportArgs | 
     }
     if (targets.includes("scc") && !r.scc) throw new ExportArgsError("--upload scc needs --format scc (the upload sends exactly those findings)");
     r.upload = targets;
+  }
+  if (seen.has("--close-fixed")) {
+    if (!r.upload) throw new ExportArgsError("--close-fixed needs --upload (it only decides whether the upload closes fixed findings)");
+    r.closeFixed = true;
   }
   return r;
 }

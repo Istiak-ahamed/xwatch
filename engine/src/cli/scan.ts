@@ -91,6 +91,7 @@ export function parseScanArgs(argv: readonly string[], cwd: string, env: { [k: s
   const asksExport = [...EXPORT_VALUE_FLAGS, ...EXPORT_BOOL_FLAGS.filter((f) => f !== "--only-proven")].some((k) => seen.has(k));
   if (asksExport) {
     try { exp = exportArgsFrom(seen, cwd, env); } catch (e) { if (e instanceof ExportArgsError) throw new ScanUsageError(e.message); throw e; }
+    if (exp.closeFixed) throw new ScanUsageError("--close-fixed is for xwatch check: a scan reads only the changed paths, so it never closes findings");
   }
   // both would be tool XWatch, category xwatch/: GitHub refuses two such runs in one upload, and in two uploads one
   // replaces the other. Pick one (--format sarif supersedes --sarif).

@@ -629,6 +629,11 @@ and this kind of run** (each record carries `xwatch/repo` and `xwatch/run`) and 
 reports: Security Hub `RecordState` `ARCHIVED`, SCC state `INACTIVE`. Nothing is kept on disk, so it works on fresh CI
 runners. It errs on the side of leaving a finding open, never of hiding a real one:
 
+- closing happens **only on your default branch**: on GitHub Actions when `GITHUB_REF` is the event's default branch,
+  on GitLab when `CI_COMMIT_BRANCH` is `CI_DEFAULT_BRANCH`. Anywhere else (another CI, a local run) pass `--close-fixed`
+  on the default branch's full run. A pull-request or merge-request run **never** closes anything, not even with
+  `--close-fixed`: record Ids carry no branch, so a branch that deletes a vulnerable file would otherwise close the real
+  finding until the next default-branch run;
 - `xwatch scan --upload` never closes anything (a scan reads only the changed paths), and neither does `--only-proven`;
 - nothing is closed when any finding of this run failed to import, when the run checked no routes, or when the AI
   surface reader failed or stopped at a cap;

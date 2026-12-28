@@ -14,6 +14,9 @@
   closed: never from a scan or `--only-proven`, never after a failed import, a zero-route run or an AI reader that failed or hit a cap, never for a "Not
   assessed" file or a brain finding on an offline run. A refused finding is named and exits 2. ASFF ProductFields gain
   `xwatch/repo` and `xwatch/run`; SCC source properties gain `run`. Without `--upload` nothing changes: no cloud call.
+  Closing happens only on the default branch (GitHub Actions: `GITHUB_REF` vs the event's default branch; GitLab:
+  `CI_COMMIT_BRANCH` vs `CI_DEFAULT_BRANCH`) or with the new `--close-fixed`; a pull-request or merge-request run never
+  closes anything, even with the flag.
 
 ## 0.2.11 (28 December 2026)
 
