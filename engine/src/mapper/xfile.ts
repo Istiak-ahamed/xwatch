@@ -1368,13 +1368,17 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
         // (an unqualified class in a namespaced file is never a built-in: phpLibBase); a spent shared budget stays over_budget
         if (!(kind === "class" && get().phpNamespaced) && (kind === "class" ? isBuiltinClass(lang, name) : isBuiltin(lang, name))) return undefined;
         if (work < 0) return "over_budget";
-        const w0 = work, f0 = files, b0 = bytes;
-        work = pcWork;
-        try {
+        return onCaseBudget(() => {
           // A2: a target that declares the name in the asked kind answers the call (no case question); read on pcWork
           if (targets?.some((t) => { const d = phpDecl(t.file); return kind === "class" ? d.classes.has(t.name) : d.fns.has(t.name); })) return undefined;
           return poolCaseWalk(name, kind);
-        } finally { pcWork = work; work = w0; files = f0; bytes = b0; }
+        });
+      };
+      /** W13A-F (A3): run `fn` on the case-only budget (pcWork); the shared work / file / byte counters are restored after it */
+      const onCaseBudget = <T,>(fn: () => T): T => {
+        const w0 = work, f0 = files, b0 = bytes;
+        work = pcWork;
+        try { return fn(); } finally { pcWork = work; work = w0; files = f0; bytes = b0; }
       };
       const poolCaseWalk = (name: string, kind?: "class"): "case_only" | "over_budget" | undefined => {
         const l = get(), low = name.toLowerCase(), seen = new Set<string>([path]);
@@ -1455,11 +1459,12 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
         if (useCase) {
           // W13A-F (A4): the class file the `use` names (its exact spelling) is where PHP binds the case variant: kept for
           // sinks, which lists a constant-argument call when that file reads the request
-          if (kind === "class") {
+          // (read on the case-only budget, never the shared one: A3)
+          if (kind === "class" && work >= 0) onCaseBudget(() => {
             const fq = l.phpUses.get(name.toLowerCase());
             const t = fq ? phpClassFile(fq, true, false) : null;
             if (Array.isArray(t)) for (const x of t) { if (--work < 0) break; const f = open(x.path, lang); if (typeof f !== "string") noteCase(name, kind, f); }
-          }
+          });
           const pr = poolFind(name);
           // W13A-2 (AUTO-SEC 18): past the work budget the answer stays "over_budget" (listed when the call carries input)
           return pr === "over_budget" || (Array.isArray(pr) && pr.length) ? pr : work < 0 ? "over_budget" : "case_only";
