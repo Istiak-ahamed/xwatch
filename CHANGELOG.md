@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- `xwatch check`: the AI attack surface (section 6 + every export format): every model call (OpenAI, Anthropic, Gemini,
+  Bedrock, LangChain, LlamaIndex, Vercel AI SDK), agent tool and retrieval source (vector stores, retrievers, loaders)
+  in any language XWatch reads. A tool, retrieval or model call in a file with a dangerous call (command, code, SQL,
+  file, network, HTML) is listed as possible (CWE-1426 / CWE-1427); a guard lowers it, never removes it; an AI import
+  with no recognised call is "Not understood". Comments are skipped by each language's own syntax (never a JS/TS
+  `#private` field, and a `/* */` comment only where it leads the line, so a `"/*"` in a string never hides code), and lines over 2,000 characters are read in overlapping
+  windows. Local only, never sent.
+- Exports: opt-in direct upload, `--upload securityhub,scc` on `xwatch check` / `xwatch scan` (needs `--format asff` /
+  `scc`). AWS Security Hub BatchImportFindings in calls of 1-100 (SigV4 signed with your own AWS login from env or the
+  shared credentials file; no AWS SDK) and Google SCC findings.patch (your own token or ADC file). `xwatch check --upload`
+  closes findings this repo's check no longer reports (Security Hub ARCHIVED, SCC INACTIVE), statelessly, and fails
+  closed: never from a scan or `--only-proven`, never after a failed import, a zero-route run or an AI reader that failed or hit a cap, never for a "Not
+  assessed" file or a brain finding on an offline run. A refused finding is named and exits 2. ASFF ProductFields gain
+  `xwatch/repo` and `xwatch/run`; SCC source properties gain `run`. Without `--upload` nothing changes: no cloud call.
+  Closing happens only on the default branch (GitHub Actions: `GITHUB_REF` vs the event's default branch; GitLab:
+  `CI_COMMIT_BRANCH` vs `CI_DEFAULT_BRANCH`) or with the new `--close-fixed`; a pull-request or merge-request run never
+  closes anything, even with the flag. On GitHub Actions only push, schedule and workflow_dispatch runs close (GitLab:
+  push, schedule, web pipelines), and only when the scanned HEAD is `GITHUB_SHA` / `CI_COMMIT_SHA`; workflow_run,
+  issue_comment, merge_group and every other event never close, even with `--close-fixed`.
 - Shared threat brain switch: `xwatch brain share on | off | status`, off by default (roadmap row 75, from branch
   g2-share-1224). Its own yes, separate from `xwatch brain allow` (which never sets it), asked only at an interactive
   terminal and only after the brain yes; the wording shown is Brain API Terms section 8A, pinned by SHARE_VERSION
