@@ -2007,6 +2007,9 @@ const ctorHome = new WeakMap<HelperDef, { file: HelperFile; ix: HelperIndex; hop
 /** W12C (list 54): a constructor reached through a base-class link that also carried `unres`: followed, and the call listed
  *  when it carries input */
 const ctorMiss = new WeakMap<HelperDef, XMiss>();
+/** W12C-2 (REVIEW-XW-PR47 HIGH): the other constructors a base class with several link targets runs (each followed in its own
+ *  file, ctorHome), beside the one classTarget returns */
+const ctorMore = new WeakMap<HelperDef, HelperDef[]>();
 /** XW39C (review PR42 M1): a PHP file's constructors whatever the case of the name (`__CONSTRUCT`: PHP method names ignore
  *  case), gathered once per index */
 const phpCtorCache = new WeakMap<HelperIndex, HelperDef[]>();
@@ -2088,13 +2091,31 @@ function classTargetOnce(f: HelperFile, ix: HelperIndex, lang: SinkLang, name: s
     // XW37B (review item 1): a base no project link names runs library code only when it is known to be library code
     // (a built-in, an *Error / *Exception, a library import); otherwise it cannot be read (null: listed)
     if (ln === undefined) return f.libBase?.(base, baseNs) ? "inert" : null;
-    if (typeof ln === "string" || ln.length !== 1) return null;
-    const t = ln[0], tix = indexOf(t.file, lang);
-    if (!tix || tix.byName.has(t.name)) return null;
-    const v = classTarget(t.file, tix, lang, t.name, depth + 1);
-    if (v && v !== "inert" && !ctorHome.has(v)) ctorHome.set(v, { file: t.file, ix: tix, hops: 1 });
+    if (typeof ln === "string" || !ln.length) return null;
+    // W12C-2 (REVIEW-XW-PR47 HIGH, AUTO-SEC-W12C 4): a base link with several targets (an autoload `files` entry declaring
+    // the short name in another namespace, a PSR-4 file beside a required one) follows EVERY target's constructor: the first
+    // is returned, the others ride along (ctorMore) and each consumer follows them too; a target that cannot be told marks
+    // the call (ctorMiss: listed when it carries input). Was: null for more than one target (a zero-arg `new Child()` whose
+    // base constructor reads the request went quiet where main followed it)
+    const ctors: HelperDef[] = [];
+    let miss: XMiss | undefined = ln.unres;
+    for (const t of ln) {
+      const tix = indexOf(t.file, lang);
+      if (!tix || tix.byName.has(t.name)) { miss ??= "unresolved"; continue; }
+      const v = classTarget(t.file, tix, lang, t.name, depth + 1);
+      if (v === null) { miss ??= "unresolved"; continue; }
+      if (v === "inert") continue;
+      if (!ctorHome.has(v)) ctorHome.set(v, { file: t.file, ix: tix, hops: 1 });
+      if (!ctors.includes(v)) ctors.push(v);
+      const vm = ctorMiss.get(v); if (vm) miss ??= vm;
+      for (const o of ctorMore.get(v) ?? []) if (!ctors.includes(o)) ctors.push(o);
+    }
+    // nothing to follow: inert only when every target was read and runs no call
+    if (!ctors.length) return miss ? null : "inert";
+    const v = ctors[0];
+    if (ctors.length > 1) { const more = ctorMore.get(v) ?? []; for (const o of ctors.slice(1)) if (o !== v && !more.includes(o)) more.push(o); ctorMore.set(v, more); }
     // W12C (list 54): the base link also carried an unplaceable candidate: the constructor is followed and the call listed
-    if (ln.unres) { if (!v || v === "inert") return null; if (!ctorMiss.has(v)) ctorMiss.set(v, ln.unres); }
+    if (miss && !ctorMiss.has(v)) ctorMiss.set(v, miss);
     return v;
   }
   const body = bodyOf(f, ix, ctor, lang), close = ctor.open >= 0 ? ix.table[ctor.open] : -1;
@@ -2224,7 +2245,10 @@ function followHelpers(own: { res: SinkResult; ctx: HandlerCtx }, code: string, 
         // makes no call, is inert; a constructor that makes calls is followed like a helper (XW33 item 7)
         const ct = classTarget(t.file, tix, lang, t.name);
         if (ct === "inert") { types++; continue; }
-        if (ct) { const h = ctorHome.get(ct); found.push({ defs: [ct], sc: { file: h?.file ?? t.file, ix: h?.ix ?? tix, x: x + 1 + (h ? h.hops : 0) } }); const cm = ctorMiss.get(ct); if (cm) miss ??= cm; continue; }
+        if (ct) {
+          for (const c of [ct, ...(ctorMore.get(ct) ?? [])]) { const h = ctorHome.get(c); found.push({ defs: [c], sc: { file: h?.file ?? t.file, ix: h?.ix ?? tix, x: x + 1 + (h ? h.hops : 0) } }); }
+          const cm = ctorMiss.get(ct); if (cm) miss ??= cm; continue;
+        }
         // AUTO-SEC-W11G 6: the linked file declares the class but its constructor cannot be told (a trait, a qualified
         // base): listed, never a descent that could land on a harmless same-named function
         if (isNew && classIndex(t.file, lang).classes.has(t.name)) { if (soft) { miss ??= "unresolved"; continue; } return "unresolved"; }
@@ -2300,7 +2324,10 @@ function followHelpers(own: { res: SinkResult; ctx: HandlerCtx }, code: string, 
         } else {
           const h = ctorHome.get(ct), cm = ctorMiss.get(ct);
           if (cm) notFollowed(cm, ctx, bodyCode, bodyMasked, open, table[open]); // W12C (list 54)
-          defs = [ct]; groups = [{ defs, sc: h ? { file: h.file, ix: h.ix, x: sc.x + h.hops } : sc }, ...impGroups];
+          defs = [ct]; groups = [{ defs, sc: h ? { file: h.file, ix: h.ix, x: sc.x + h.hops } : sc }];
+          // W12C-2 (REVIEW-XW-PR47 HIGH): every other constructor the base's link targets run
+          for (const c of ctorMore.get(ct) ?? []) { const hc = ctorHome.get(c); groups.push({ defs: [c], sc: hc ? { file: hc.file, ix: hc.ix, x: sc.x + hc.hops } : sc }); }
+          groups.push(...impGroups);
         }
       }
       if (!defs) {
