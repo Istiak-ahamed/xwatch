@@ -156,3 +156,14 @@ test("the reader never goes quiet on comment look-alikes: JS/TS #private fields,
   assert.equal(scanAiText("c.php", "<?php\n$c = OpenAI::client($key);\n# shell_exec($r);\n// shell_exec($r);\n").findings.length, 0);
   assert.ok(scanAiText("a.php", "<?php\n$c = OpenAI::client($key);\n#[Attr] function f($r) { shell_exec($r); }\n").findings.length >= 1);
 });
+
+test("a /* inside a string never hides the code after it: only a /* */ span that leads the line is a comment (AUTO-SEC-W13H item 7)", () => {
+  const ai = "import OpenAI from 'openai';\n"; // no child_process import: that line is itself a command sink
+  const call = "const r = await c.chat.completions.create({ model, messages });\n";
+  const cmd = (file: string, line: string) => scanAiText(file, ai + call + line + "\n").findings.some((f) => f.sink === "command");
+  assert.ok(cmd("s.ts", 'const a = "/*"; execSync(r); const b = "*/";'), "a string that looks like a comment hid execSync");
+  assert.ok(cmd("t.ts", "const a = `/*`; execSync(r); const b = `*/`;"));
+  assert.ok(cmd("l.ts", "  /* a */ /* b */ execSync(r);"), "code after stacked leading comments is read");
+  assert.ok(cmd("m.ts", "x(); /* execSync(r) */"), "a mid-line span is read as code (over-listing is the safe side)");
+  assert.equal(scanAiText("c.ts", ai + call + "\t/* execSync(r) */  /* more */\n").findings.length, 0, "a leading comment is still a comment");
+});

@@ -97,23 +97,23 @@ const HASH_LINE = /^\s*#/;
 const PHP_HASH_LINE = /^\s*#(?!\[)/;
 const LINE_WINDOW = 2000, LINE_STEP = 1000; // over-long lines: overlapping windows, so a sink past column 2000 is seen
 
-/** The line with only its comment part removed: a leading line comment, and closed /* *\/ spans (each kept as one
- *  space; an unclosed `/*` is left alone, so a glob like "src/**\/*.ts" never hides the lines after it). */
+/** The line with only its comment part removed: a leading line comment, and closed /* *\/ spans that LEAD the line
+ *  (after whitespace; stacked ones too). A mid-line `/*` may sit in a string (`const a = "/*"; execSync(r); const b =
+ *  "*\/";`), so it is left as code (AUTO-SEC-W13H item 7: over-listing is the safe side); an unclosed `/*` is left
+ *  alone too, so a glob like "src/**\/*.ts" never hides the lines after it. */
 function codePart(file: string, line: string): string {
   const hash = HASH_EXT.test(file), php = HASH_AND_SLASH_EXT.test(file);
   if (hash) return HASH_LINE.test(line) ? "" : line; // Python, Ruby, shell: no /* */ or // comments
   if (SLASH_LINE.test(line) || (php && PHP_HASH_LINE.test(line))) return "";
-  if (line.indexOf("/*") < 0) return line;
-  let out = "", at = 0;
+  let at = 0;
   for (;;) {
-    const open = line.indexOf("/*", at);
-    if (open < 0) break;
-    const close = line.indexOf("*/", open + 2);
+    while (at < line.length && (line[at] === " " || line[at] === "\t")) at++;
+    if (!line.startsWith("/*", at)) break; // only a LEADING span: a mid-line /* may be inside a string
+    const close = line.indexOf("*/", at + 2);
     if (close < 0) break; // unclosed: keep the rest as code
-    out += line.slice(at, open) + " ";
     at = close + 2;
   }
-  return out + line.slice(at);
+  return at === 0 ? line : " " + line.slice(at);
 }
 const SEV_DOWN: Record<Sev, Sev> = { critical: "high", high: "medium", medium: "low", low: "low", info: "info" };
 
