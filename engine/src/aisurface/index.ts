@@ -56,7 +56,7 @@ export const AI_REASONS: Record<AiCoverage["reason"], string> = {
 
 type Pat = [family: string, re: RegExp];
 const MODEL: Pat[] = [
-  ["openai", /\bchat\.completions\.(?:create|parse|stream)\s*\(|\bresponses\.(?:create|parse|stream)\s*\(|\bChatCompletion\.create\s*\(|\bCreateChatCompletion(?:Stream)?\s*\(|\bCompleteChat(?:Async|Streaming|StreamingAsync)?\s*\(|\bChatCompletionCreateParams\b|\bOpenAI::Client\b|\bOpenAI::client\s*\(/],
+  ["openai", /\bchat\.completions\.(?:create|parse|stream)\s*\(|\bresponses\.(?:create|parse|stream)\s*\(|\bChatCompletion\.create\s*\(|\bCreateChatCompletion(?:Stream)?\s*\(|\bCompleteChat(?:Async|Streaming|StreamingAsync)?\s*\(|\bChatCompletionCreateParams\b|\bOpenAI::Client\b|\bOpenAI::client\s*\(|\.chat\(\)\.create\s*\(/],
   ["anthropic", /\bmessages\.(?:create|stream)\s*\(|\bMessageCreateParams\b|\bAnthropic::Client\b|\bMessages\.(?:New|NewStreaming)\s*\(/],
   ["gemini", /\bgenerate_?[cC]ontent(?:_?[sS]tream)?\s*\(|\bgenerateContentStream\s*\(|\bGenerativeModel\s*\(|\bgetGenerativeModel\s*\(|\bGenerateContent\s*\(/],
   ["bedrock", /\b(?:InvokeModel|InvokeModelWithResponseStream|Converse|ConverseStream)Command\b|\binvoke_model(?:_with_response_stream)?\s*\(|\bconverse(?:_stream)?\s*\(|\bbedrockruntime\.|\bBedrockRuntimeClient\b|["']bedrock-runtime["']/],

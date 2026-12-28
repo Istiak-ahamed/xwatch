@@ -9,7 +9,7 @@
  * xwatch/repo + xwatch/run), and close the ones this run no longer reports. It fails CLOSED (Rules.md 1: a real finding
  * must never go quiet), so nothing is closed when:
  *   - the run is narrower than a full one (`scan` reads only the changed paths; `--only-proven`), or the caller says so;
- *   - any import of this run failed, or the run checked zero routes while findings are open;
+ *   - any import of this run failed, the run checked zero routes, or a reader stopped early (failed or hit a cap);
  *   - (per finding) its file is "Not assessed" this run, or it came from the brain and this run was offline.
  */
 import { exportAsff, asffBatches, asffProductArn } from "./asff.ts";
@@ -33,8 +33,10 @@ export interface ClosePolicy {
   notAssessedFiles?: ReadonlySet<string>;
   /** this run did not reach the brain: findings with origin "brain" stay open. */
   offline?: boolean;
-  /** routes this run checked; 0 with open findings = nothing is closed. */
+  /** routes this run checked; 0 = nothing is closed (even when other readers found something). */
   checked?: number;
+  /** a reader of this run stopped early (failed or hit a cap): nothing is closed, with this reason. */
+  incomplete?: string;
 }
 
 export interface UploadOptions { repoId: string; run: RunKind; now: Date; toolVersion?: string; close: ClosePolicy }
@@ -62,10 +64,11 @@ export async function uploadExports(all: readonly ExportFinding[], a: ExportArgs
   return out;
 }
 
-function closeBlock(o: UploadOptions, failed: number, current: number): string | undefined {
+function closeBlock(o: UploadOptions, failed: number, _current: number): string | undefined {
   if (!o.close.enabled) return o.close.why ?? "closing fixed findings is off for this run";
   if (failed > 0) return "some findings did not import, so nothing was closed";
-  if (current === 0 && (o.close.checked ?? 1) === 0) return "this run checked no routes, so nothing was closed";
+  if (o.close.incomplete) return `${o.close.incomplete}, so nothing was closed`;
+  if ((o.close.checked ?? 1) === 0) return "this run checked no routes, so nothing was closed";
   return undefined;
 }
 

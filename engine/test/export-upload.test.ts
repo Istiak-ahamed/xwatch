@@ -239,3 +239,32 @@ test("xwatch check: no network call without --upload; with --upload and no login
     assert.match(err.join(""), /no AWS credentials found/);
   } finally { globalThis.fetch = realFetch; }
 });
+
+test("xwatch check --upload: closes a vanished finding on a full run, and closes nothing when the AI reader failed or stopped at a cap, or no route was checked", async () => {
+  const tmp = realpathSync(mkdtempSync(join(tmpdir(), "xw-upc-")));
+  const mk = (name: string, routes: boolean) => {
+    const app = join(tmp, name);
+    mkdirSync(app);
+    writeFileSync(join(app, "package.json"), JSON.stringify({ name: "a", dependencies: { express: "4.0.0", ai: "4.0.0" } }));
+    if (routes) writeFileSync(join(app, "server.js"), "const express = require('express');\nconst app = express();\napp.get('/x', (req, res) => res.send('ok'));\napp.listen(3000);\n");
+    writeFileSync(join(app, "agent.ts"), "import { generateText } from 'ai';\nexport const go = (p: string) => generateText({ model, prompt: p });\n");
+    execFileSync("git", ["init", "-q"], { cwd: app });
+    return app;
+  };
+  const full = mk("full", true), noRoutes = mk("none", false);
+  const env = { XWATCH_HOME: join(tmp, "home"), XWATCH_NO_TIPS: "1", ...ENV_AWS };
+  const failed = async () => ({ filesRead: 0, entries: [], findings: [], notUnderstood: [{ file: ".", reason: "reader_failed" as const }] });
+  const capped = async () => ({ filesRead: 1, entries: [{ kind: "model_call" as const, family: "openai", file: "a.ts", line: 1 }], findings: [], notUnderstood: [{ file: "b.ts", reason: "file_cap" as const }] });
+  for (const [app, aiSurface, closes] of [[full, undefined, true], [full, failed, false], [full, capped, false], [noRoutes, undefined, false]] as const) {
+    const m = await mock(hub([openHub("xwatch/gone", { "xwatch/repo": "acme/shop" })]));
+    try {
+      const err: string[] = [];
+      const argv = ["--repo", app, "--repo-id", "acme/shop", "--format", "asff", "--out", join(tmp, `o-${Math.random()}`), "--asff-account", "123456789012", "--asff-region", "eu-west-1", "--upload", "securityhub"];
+      const code = await runCheck(argv, env, { stdout: () => {}, stderr: (s) => { err.push(s); }, cwd: tmp }, { homedir: () => tmp, upload: { endpoints: { securityhub: m.url } }, ...(aiSurface ? { aiSurface } : {}) });
+      assert.equal(code, 0, err.join(""));
+      const archived = m.seen.filter((s) => s.url === "/findings/import").flatMap((s) => s.body.Findings).filter((f: { RecordState: string }) => f.RecordState === "ARCHIVED");
+      assert.equal(archived.length, closes ? 1 : 0, `${app} ${aiSurface ? "seam" : ""}: ${err.join("")}`);
+      if (!closes) assert.match(err.join(""), /nothing was closed/);
+    } finally { await m.close(); }
+  }
+});

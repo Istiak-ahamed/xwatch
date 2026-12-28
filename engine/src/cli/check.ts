@@ -25,7 +25,7 @@ import { loadOrCreateInstall, repoTagFor, rootCommit } from "../brain/identity.t
 import { xwatchHome, assertOutsideRepos } from "../brain/sent-log.ts";
 import { refuseOutputsInside } from "../util/outside-repo.ts";
 import { exportArgsFrom, ExportArgsError, EXPORT_USAGE, EXPORT_VALUE_FLAGS, EXPORT_BOOL_FLAGS, fromCheck, writeExports, exportRepoId, uploadExports, describeUpload, fromLocal, type ExportArgs } from "../export/index.ts";
-import { aiSurfaceFindings } from "../aisurface/index.ts";
+import { aiSurfaceFindings, type AiSurfaceReport } from "../aisurface/index.ts";
 import type { UploadDeps } from "../export/upload.ts";
 import { PACKAGE_VERSION } from "../version.ts";
 
@@ -86,6 +86,21 @@ export interface CheckIo {
   cwd: string;
 }
 
+/** Files whose open cloud findings must stay open: Not assessed routes and files the AI reader could not read. */
+function closeKeepFiles(r: { notAssessed: { file?: string }[]; ai?: AiSurfaceReport | null }): Set<string> {
+  const out = new Set<string>();
+  for (const n of r.notAssessed) if (n.file) out.add(n.file);
+  for (const n of r.ai?.notUnderstood ?? []) out.add(n.file);
+  return out;
+}
+const AI_STOPPED = new Set(["reader_failed", "file_cap", "total_cap", "entry_cap"]);
+/** The AI reader did not read the whole repo (failed, skipped, or stopped at a cap): close nothing. */
+function aiIncomplete(ai: AiSurfaceReport | null | undefined): string | undefined {
+  if (!ai) return "the AI surface was not read";
+  const stop = ai.notUnderstood.find((n) => AI_STOPPED.has(n.reason));
+  return stop ? `the AI surface reader stopped early (${stop.reason})` : undefined;
+}
+
 export interface CheckSeams {
   mapper?: AppMapper;
   homedir?: () => string;
@@ -95,6 +110,8 @@ export interface CheckSeams {
   powBits?: number;
   /** tests only: the upload's fetch and a local mock's endpoints. */
   upload?: Pick<UploadDeps, "fetch" | "endpoints" | "googleTokenUrl">;
+  /** tests only: the AI surface reader (engine/src/aisurface). */
+  aiSurface?: AppCheckDeps["aiSurface"];
 }
 
 export async function runCheck(argv: readonly string[], env: { [k: string]: string | undefined }, io: CheckIo, seams: CheckSeams = {}): Promise<number> {
@@ -112,7 +129,7 @@ export async function runCheck(argv: readonly string[], env: { [k: string]: stri
     await assertOutsideRepos(home, repo.top); // before anything is created there
     if (args.export) await refuseOutputsInside(repo.top, [args.export.out]); // before the app is mapped or anything sent
     if (!args.showPayload) {
-      const deps: AppCheckDeps = { env, homedir: seams.homedir, mapper: seams.mapper as AppCheckDeps["mapper"], fetch: seams.fetch, endpoint: seams.endpoint, now: seams.now, powBits: seams.powBits, onNotice: (l: string) => io.stderr(`xwatch check: ${l}\n`) };
+      const deps: AppCheckDeps = { env, homedir: seams.homedir, mapper: seams.mapper as AppCheckDeps["mapper"], fetch: seams.fetch, endpoint: seams.endpoint, now: seams.now, powBits: seams.powBits, ...(seams.aiSurface !== undefined ? { aiSurface: seams.aiSurface } : {}), onNotice: (l: string) => io.stderr(`xwatch check: ${l}\n`) };
       const r = await runAppCheck(repo.top, deps); // the CLI cannot ask in a coding tool: the report says how to allow
       io.stdout(renderReport(r, PLAIN));
       if (args.export) {
@@ -126,7 +143,7 @@ export async function runCheck(argv: readonly string[], env: { [k: string]: stri
           // opt-in only: without --upload no cloud call is made. Closing fixed findings fails closed (export/upload.ts).
           const close = args.export.onlyProven
             ? { enabled: false, why: "--only-proven sends proven findings only, so nothing was closed" }
-            : { enabled: true, notAssessedFiles: new Set(r.notAssessed.map((n) => n.file).filter((f): f is string => !!f)), offline: r.mode === "offline", checked: r.checked };
+            : { enabled: true, notAssessedFiles: closeKeepFiles(r), offline: r.mode === "offline", checked: r.checked, incomplete: aiIncomplete(r.ai) };
           const rs = await uploadExports(list, args.export, { repoId, run: "check", now, toolVersion: PACKAGE_VERSION, close }, { env, homedir: seams.homedir, ...seams.upload });
           if (!describeUpload(rs, (l) => io.stderr(`xwatch check: ${l}\n`))) return 2;
         }

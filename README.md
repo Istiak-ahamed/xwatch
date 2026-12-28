@@ -322,7 +322,8 @@ A file that defines a tool, runs a retrieval or calls a model **and** holds a da
 write, network, HTML) is listed as **possible** (CWE-1426 / CWE-1427): the model picks the tool's arguments and outsiders
 can write retrieved text. A guard in that file (schema, allowlist, escaping) rates it lower but never removes it. A file
 that imports an AI library with no call XWatch recognises is listed under "Not understood". It reads text patterns per
-file, not the data flow, so it over-lists on purpose. Nothing about it is sent to the brain.
+file, not the data flow, so it over-lists on purpose; a tool whose handler reaches a dangerous call in ANOTHER file
+is listed as surface only, not as possible. Nothing about it is sent to the brain.
 
 ## What it doesn't cover yet
 
@@ -629,8 +630,10 @@ reports: Security Hub `RecordState` `ARCHIVED`, SCC state `INACTIVE`. Nothing is
 runners. It errs on the side of leaving a finding open, never of hiding a real one:
 
 - `xwatch scan --upload` never closes anything (a scan reads only the changed paths), and neither does `--only-proven`;
-- nothing is closed when any finding of this run failed to import, or when the run checked no routes;
-- a finding stays open when its file is "Not assessed" in this run, or when it came from the brain and this run was offline.
+- nothing is closed when any finding of this run failed to import, when the run checked no routes, or when the AI
+  surface reader failed or stopped at a cap;
+- a finding stays open when its file is "Not assessed" (or not understood by the AI reader) in this run, or when it
+  came from the brain and this run was offline.
 
 Tested against local stand-ins of both APIs (request shapes, signing, batching, closing); not yet against a live
 account.
