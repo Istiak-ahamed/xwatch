@@ -119,3 +119,13 @@ test("W11G-3 AUTO-SEC 9: past the work budget, an own-namespace class is over_bu
   linker.attach(main, "routes/web.php", "php");
   assert.equal(kindOf(main.link!("Pinger", undefined, "class")), "over_budget");
 });
+test("W11G-3 (c) item 8: the PHP namespace scan has its own counters: it no longer spends the linker's work budget", () => {
+  const fill = Array.from({ length: 60 }, (_, i) => php(`src/F${i}.php`, `Other\\N${i}`, `class F${i} { public $pad = '${"x".repeat(400)}'; }`));
+  const fs = [comp(), php("routes/web.php", "", "use App\\Pinger;\nuse App\\Gone;"), pinger(), ...fill];
+  const { linker, prep } = linkerOf(fs, fs[0].text.length + 2_000 + BAD.length * 2);
+  const main = prep("routes/web.php")!;
+  linker.attach(main, "routes/web.php", "php");
+  assert.equal(kindOf(main.link!("Pinger", undefined, "class")), "found");
+  // twin: a class the map cannot place is still listed (unresolved), never quiet
+  assert.equal(kindOf(main.link!("Gone", undefined, "class")), "unresolved");
+});

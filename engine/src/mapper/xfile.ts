@@ -711,7 +711,9 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
     // like item 15's Python rule for declared requirements). Was quiet
     for (const p of skippedPaths) if (p.endsWith(".php")) { info.partial = true; info.unscanned.add(baseOf(p).toLowerCase()); if (!/(^|\/)vendor\//.test(p)) info.skippedOwn = true; }
     const keys = (sec: unknown, out: PfxTrie) => { for (const kind of ["psr-4", "psr-0"]) { const o = (sec as Record<string, unknown> | null | undefined)?.[kind]; if (o && typeof o === "object") for (const k of Object.keys(o)) { const t = pfx(k); if (t) out.add(t); } } };
-    let n = 0;
+    // W11G-3 (c) (list item 8): the `namespace` scan has its own file and byte counters (MAX_XFILES / MAX_XBYTES): it no
+    // longer spends the linker's work budget, so a big repo's later cross-file reads are not over_budget for it
+    let n = 0, nsBytes = 0;
     for (const p of paths) {
       if (/(^|\/)vendor\//.test(p)) continue;
       if (p === "composer.json" || p.endsWith("/composer.json")) {
@@ -741,10 +743,10 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
           for (const list of [j?.packages, j?.["packages-dev"]]) if (Array.isArray(list)) for (const pk of list) if (pk?.dist?.type !== "path") keys(pk?.autoload, info.lib);
         } catch { /* unparsable: no evidence */ }
       } else if (p.endsWith(".php")) {
-        if (++n > MAX_XFILES || work < 0) { info.partial = true; info.unscanned.add(baseOf(p).toLowerCase()); continue; }
+        if (++n > MAX_XFILES || nsBytes > MAX_XBYTES) { info.partial = true; info.unscanned.add(baseOf(p).toLowerCase()); continue; }
         const t = textOf(p);
         if (t === undefined) { info.partial = true; info.unscanned.add(baseOf(p).toLowerCase()); continue; }
-        work -= t.length;
+        nsBytes += t.length;
         for (const m of t.matchAll(/(?:^[ \t]*|[;{}][ \t\r\n]*)namespace[ \t]+\\?([A-Za-z_][\w\\]*)[ \t\r\n]*[;{]/gim)) info.project.add(pfx(m[1])); // XW39C M1: `NAMESPACE X;` too
       }
     }
