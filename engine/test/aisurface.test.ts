@@ -123,3 +123,36 @@ test("xwatch check prints the AI attack surface and the SARIF export carries the
   assert.ok(ai.some((x) => x.ruleId === "CWE-1426/detected" && /XW-AI-TOOL-SINK/.test(x.message.text)));
   for (const x of ai) assert.equal(x.level, "note"); // detected, not proven: the lowest level
 });
+
+test("the reader never goes quiet on comment look-alikes: JS/TS #private fields, /* */ before code, a leading *, a sink past column 2000", () => {
+  const imp = "import OpenAI from 'openai';\nimport { execSync } from 'node:child_process';\n";
+  const call = "const r = await c.chat.completions.create({ model, messages });\n";
+  const probes: [string, string][] = [
+    ["priv.ts", imp + "class A {\n  #run = () => openai.chat.completions.create({ model, messages });\n  #x = () => execSync(cmd);\n}\n"],
+    ["block.ts", imp + call + "/**/ execSync(r.text);\n"],
+    ["star.ts", imp + call + "* execSync(r);\n"],
+    ["long.ts", imp + call + " ".repeat(2001) + "execSync(r.choices[0].message.content);\n"],
+    ["longcall.ts", imp + " ".repeat(5000) + "const r = await c.chat.completions.create({ model });" + " ".repeat(3000) + "execSync(r);\n"],
+  ];
+  for (const [file, text] of probes) {
+    const s = scanAiText(file, text);
+    assert.ok(s.entries.length >= 1, `${file}: entries`);
+    assert.ok(s.findings.some((f) => f.sink === "command"), `${file}: the command sink was lost: ${JSON.stringify(s.findings)}`);
+  }
+  // one entry per line and kind even when overlapping windows see the same call twice
+  assert.equal(scanAiText("w.ts", " ".repeat(1500) + "c.chat.completions.create({});").entries.length, 1);
+  // a /* */ span is cut, the code around it is read
+  assert.ok(scanAiText("m.ts", imp + call + "x(); /* note */ execSync(r);\n").findings.length >= 1);
+  // a mid-line // may be a URL in a string: the code after it is still read
+  assert.ok(scanAiText("u.ts", imp + call + 'fetch("http://x"); execSync(r);\n').findings.some((f) => f.sink === "command"));
+  // an unclosed /* (a glob in a string) never hides the lines after it
+  assert.ok(scanAiText("g.ts", imp + call + 'const g = "src/**/*.ts";\nconst p = "/api/*";\nexecSync(r);\n').findings.some((f) => f.sink === "command"));
+  // real comments are still comments: // in TS, # in Python and Ruby, # and // in PHP (#[ is a PHP attribute: code)
+  const ai = "import OpenAI from 'openai';\n"; // no child_process import: that line is itself a command sink
+  assert.equal(scanAiText("c.ts", ai + call + "// execSync(r)\n").findings.length, 0);
+  assert.equal(scanAiText("c.ts", ai + call + "  /* execSync(r) */\n").findings.length, 0);
+  assert.equal(scanAiText("c.py", "from openai import OpenAI\nr = c.chat.completions.create(model=m)\n# os.system(r)\n").findings.length, 0);
+  assert.equal(scanAiText("c.rb", "require 'openai'\nr = OpenAI::Client.new\n# system(r)\n").findings.length, 0);
+  assert.equal(scanAiText("c.php", "<?php\n$c = OpenAI::client($key);\n# shell_exec($r);\n// shell_exec($r);\n").findings.length, 0);
+  assert.ok(scanAiText("a.php", "<?php\n$c = OpenAI::client($key);\n#[Attr] function f($r) { shell_exec($r); }\n").findings.length >= 1);
+});

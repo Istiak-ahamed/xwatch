@@ -88,7 +88,33 @@ const SINKS: Sink[] = [
   ["HTML", /\.innerHTML\s*=|\bdangerouslySetInnerHTML\b|\bv-html\b|\|\s*safe\b|\bhtml_safe\b|\bMarkup\s*\(|\bmark_safe\s*\(/, true],
 ];
 const GUARD = /\ballow_?[lL]ist\b|\bALLOWED_[A-Z_]+|\bwhitelist\b|\bz\.(?:object|enum|string)\s*\(|\bpydantic\b|\bBaseModel\b|\bshlex\.quote\s*\(|\bescape(?:Html|_html)?\s*\(|\bsanitize\w*\s*\(|\bDOMPurify\b|\bbleach\.clean\s*\(|\bvalidate\w*\s*\(/;
-const COMMENT = /^\s*(?:\/\/|#(?!\[)|\*|\/\*)/;
+// Comment syntax by file extension (review PR #50 finding 2): a line comment counts only as the FIRST token of a line
+// (a mid-line `//` may sit in a string such as "http://x"); `#` only where it IS a comment (never JS/TS `#private`).
+const HASH_EXT = /\.(py|rb|sh|bash)$/;
+const HASH_AND_SLASH_EXT = /\.php$/; // PHP: `#`, `//` and /* */ (but `#[` is a PHP 8 attribute)
+const SLASH_LINE = /^\s*\/\//;
+const HASH_LINE = /^\s*#/;
+const PHP_HASH_LINE = /^\s*#(?!\[)/;
+const LINE_WINDOW = 2000, LINE_STEP = 1000; // over-long lines: overlapping windows, so a sink past column 2000 is seen
+
+/** The line with only its comment part removed: a leading line comment, and closed /* *\/ spans (each kept as one
+ *  space; an unclosed `/*` is left alone, so a glob like "src/**\/*.ts" never hides the lines after it). */
+function codePart(file: string, line: string): string {
+  const hash = HASH_EXT.test(file), php = HASH_AND_SLASH_EXT.test(file);
+  if (hash) return HASH_LINE.test(line) ? "" : line; // Python, Ruby, shell: no /* */ or // comments
+  if (SLASH_LINE.test(line) || (php && PHP_HASH_LINE.test(line))) return "";
+  if (line.indexOf("/*") < 0) return line;
+  let out = "", at = 0;
+  for (;;) {
+    const open = line.indexOf("/*", at);
+    if (open < 0) break;
+    const close = line.indexOf("*/", open + 2);
+    if (close < 0) break; // unclosed: keep the rest as code
+    out += line.slice(at, open) + " ";
+    at = close + 2;
+  }
+  return out + line.slice(at);
+}
 const SEV_DOWN: Record<Sev, Sev> = { critical: "high", high: "medium", medium: "low", low: "low", info: "info" };
 
 /** Read one file's text: what it calls (entries), what is dangerous next to it (findings), what is not understood. */
@@ -98,15 +124,21 @@ export function scanAiText(file: string, text: string): { entries: SurfaceEntry[
   const sinks: { label: string; line: number; weak: boolean }[] = [];
   let guarded = false, imports = false;
   for (let i = 0; i < lines.length; i++) {
-    const raw = lines[i]!;
-    const l = raw.length > 2000 ? raw.slice(0, 2000) : raw; // linear: every pattern sees a bounded line
-    if (COMMENT.test(l)) continue;
-    if (AI_IMPORT.test(l)) imports = true;
-    if (GUARD.test(l)) guarded = true;
-    for (const [kind, pats] of [["model_call", MODEL], ["agent_tool", TOOL], ["retrieval", RETRIEVAL]] as const) {
-      for (const [family, re] of pats) if (re.test(l)) { entries.push({ kind, family, file, line: i + 1 }); break; }
+    const code = codePart(file, lines[i]!);
+    if (!code.trim()) continue;
+    const kinds = new Set<SurfaceKind>(), labels = new Set<string>();
+    // linear: every pattern sees at most LINE_WINDOW characters; a longer line is read in overlapping windows
+    for (let at = 0; at === 0 || at + LINE_WINDOW - LINE_STEP < code.length; at += LINE_STEP) {
+      const l = code.length > LINE_WINDOW ? code.slice(at, at + LINE_WINDOW) : code;
+      if (AI_IMPORT.test(l)) imports = true;
+      if (GUARD.test(l)) guarded = true;
+      for (const [kind, pats] of [["model_call", MODEL], ["agent_tool", TOOL], ["retrieval", RETRIEVAL]] as const) {
+        if (kinds.has(kind)) continue;
+        for (const [family, re] of pats) if (re.test(l)) { kinds.add(kind); entries.push({ kind, family, file, line: i + 1 }); break; }
+      }
+      for (const [label, re, weak] of SINKS) if (!labels.has(label) && re.test(l)) { labels.add(label); sinks.push({ label, line: i + 1, weak }); }
+      if (code.length <= LINE_WINDOW) break;
     }
-    for (const [label, re, weak] of SINKS) if (re.test(l)) sinks.push({ label, line: i + 1, weak });
   }
   const findings: AiFinding[] = [];
   const first = (k: SurfaceKind) => entries.find((e) => e.kind === k);
