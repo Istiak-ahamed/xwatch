@@ -393,7 +393,7 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
   /** XW39B (review XW39 2): project files never read (the reader's caps / size limit / links) and a truncated listing */
   const skippedPaths = missing.paths ?? [], truncated = missing.truncated === true;
   const baseOf = (p: string) => p.slice(p.lastIndexOf("/") + 1);
-  let files = 0, bytes = 0, work = budget, afWork = MAX_XWORK_FILES;
+  let files = 0, bytes = 0, work = budget, afWork = MAX_XWORK_FILES, pcWork = MAX_XWORK_FILES;
   const seenForeign = new Set<string>();
   /** a foreign file for the follower: counted against the scan budget the first time it is read */
   const open = (p: string, lang: SinkLang): HelperFile | "unresolved" | "over_budget" => {
@@ -1352,6 +1352,15 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
        *  lower-cased name index is built once (caseIx, charged to work); the walk is the pool's (depth 6, 256 files). A spent
        *  budget answers "over_budget" (listed when the call carries input, as main), a case variant "case_only" */
       const poolCase = (name: string, kind?: "class"): "case_only" | "over_budget" | undefined => {
+        // W13A-F (REVIEW-XW-PR51 A3, HIGH): a built-in name cannot be redeclared in another case (no walk), and the walk runs on
+        // its own scan-level budget (pcWork) with the shared work / file / byte counters restored after it, as the autoload
+        // `files` search does (afWork): it never makes a later exact lookup over_budget (a zero-arg helper there went quiet)
+        if (kind === "class" ? isBuiltinClass(lang, name) : isBuiltin(lang, name)) return undefined;
+        const w0 = work, f0 = files, b0 = bytes;
+        work = pcWork;
+        try { return poolCaseWalk(name, kind); } finally { pcWork = work; work = w0; files = f0; bytes = b0; }
+      };
+      const poolCaseWalk = (name: string, kind?: "class"): "case_only" | "over_budget" | undefined => {
         const l = get(), low = name.toLowerCase(), seen = new Set<string>([path]);
         let q = [...l.star, ...l.siblings];
         for (let d = 0, n = 0; q.length && d <= 6; d++) {
