@@ -2233,10 +2233,11 @@ function followHelpers(own: { res: SinkResult; ctx: HandlerCtx }, code: string, 
       }
       let defs = ix.byName.get(m[1]);
       let groups: { defs: HelperDef[]; sc: Scope }[] | null = defs ? [{ defs, sc }] : null;
-      if (!defs && (lang === "js" || lang === "php") && classIndex(sc.file, lang).classes.has(m[1]) && !/^(?:this\.|\$this->|self::|static::)/.test(m[0])) {
+      if (!defs && (lang === "js" || lang === "php" || lang === "python") && classIndex(sc.file, lang).classes.has(m[1]) && !/^(?:this\.|\$this->|self::|static::|self\.|cls\.)/.test(m[0])) {
         // XW37 (item 18): `new Pinger(h)` for a class of this file: its constructor (or its base's, here or in another
         // file through this file's link) is followed like a helper; a class that only stores values is inert; one whose
-        // constructor cannot be told is listed when the call carries input
+        // constructor cannot be told is listed when the call carries input. W11G (list item 17): Python too
+        // (`Pinger(h)` for a `class Pinger(Base):` of the handler's own file was never looked at: silent)
         const ct = classTarget(sc.file, ix, lang, m[1]);
         const open = m.index! + m[0].length - 1;
         if (ct === "inert") continue;
