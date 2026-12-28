@@ -32,6 +32,8 @@ export const MAX_XFILES = 256, MAX_XBYTES = 16 * 1024 * 1024;
 /** XW33C item 4: the linker's own work budget: each file's declared-name pass costs its length, each file or target a
  *  lookup visits costs 1. Once spent, a lookup is "over_budget" (listed when the call carries input). */
 export const MAX_XWORK = MAX_XBYTES + 4 * 1024 * 1024;
+/** W11G-3 (AUTO-SEC 10): PSR map index caps (entries over all composer.json files; folders for one prefix) */
+const MAX_PSR_ENTRIES = 2048, MAX_PSR_DIRS = 32;
 
 /** XW33C item 4: every name a file declares other than as a function the index reads (a class, interface, type,
  *  struct, const / let / var, Python def, `exports.x =`, a top-level `x =`), in ONE pass over the file. A Ruby `def x!`
@@ -89,7 +91,7 @@ type Target = { path: string; name: string };
  *  nowhere else (and not a language built-in) is then "unresolved", never silently a library call. */
 /** phpUses / phpNamespaced (XW39, 0.2.10 item 5): every `use` of a PHP file (lower-case local name -> fully qualified
  *  name) and whether the file declares a namespace: a base class is resolved the way PHP resolves it */
-interface Links { bare: Map<string, Target[] | "unresolved">; ns: Map<string, string[] | "unresolved">; star: string[]; siblings: string[]; nsNames: Set<string>; unresolvedStar: boolean; libNames: Set<string>; phpUses: Map<string, string>; phpNamespaced: boolean; unknownNames: Set<string>; phpUseBad: boolean; phpCls: Map<string, string[]>; phpFn: Map<string, string[]>; phpFileNs: string }
+interface Links { bare: Map<string, Target[] | "unresolved">; ns: Map<string, string[] | "unresolved">; star: string[]; siblings: string[]; nsNames: Set<string>; unresolvedStar: boolean; libNames: Set<string>; phpUses: Map<string, string>; phpNamespaced: boolean; unknownNames: Set<string>; phpUseBad: boolean; phpCls: Map<string, string[]>; phpFn: Map<string, string[]>; phpFileNs: string; phpNsAll: string[]; phpUsesExact: Set<string>; phpFnLower: Set<string>; phpCaseOnly: Set<string>; phpOwnClasses: Set<string> }
 
 /** XW39: the built-in name tables live in builtins.ts (a leaf module: sinks.ts reads them too, with no import cycle) */
 export { isBuiltin };
@@ -278,10 +280,12 @@ class PfxTrie {
 type PsrEntry = { base: string; prefix: string; dirs: string[]; psr0: boolean };
 /** W11G-3: the PSR-4 / PSR-0 entries and `files` of one composer.json `autoload` / `autoload-dev` section; a value of an
  *  unknown shape makes the map unknown (`psrBroken`: a class `use` is then listed) */
-function psrMap(base: string, sec: unknown, info: { psr: PsrEntry[]; files: string[]; psrBroken: boolean }): void {
+function psrMap(base: string, sec: unknown, info: { psr: PsrEntry[]; files: string[]; psrBroken: boolean; classmap: boolean }): void {
   if (sec === undefined || sec === null) return;
   if (typeof sec !== "object") { info.psrBroken = true; return; }
   const o = sec as Record<string, unknown>;
+  // W11G-3 (AUTO-SEC 9): a `classmap` may place any class in any file: a class the PSR map cannot place is then unknown
+  if (o.classmap !== undefined) info.classmap = true;
   for (const kind of ["psr-4", "psr-0"]) {
     const m = o[kind];
     if (m === undefined) continue;
@@ -692,13 +696,13 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
   /** W11G-3 (list item 50): `psr` is every composer.json `autoload` / `autoload-dev` PSR-4 and PSR-0 entry (the prefix in
    *  its exact case, its folders relative to the project root), `files` every `autoload.files` path, `psrBroken` a
    *  composer.json that could not be read (skipped, past the work budget, unparsable): its map is unknown */
-  let phpNsInfo: { project: PfxTrie; lib: PfxTrie; vendors: Set<string>; partial: boolean; unscanned: Set<string>; skippedOwn: boolean; psr: PsrEntry[]; files: string[]; psrBroken: boolean } | null = null;
+  let phpNsInfo: { project: PfxTrie; lib: PfxTrie; vendors: Set<string>; partial: boolean; unscanned: Set<string>; skippedOwn: boolean; psr: PsrEntry[]; files: string[]; psrBroken: boolean; classmap: boolean } | null = null;
   const pfx = (k: string) => { const t = k.replace(/^\\+/, "").toLowerCase(); return t && !t.endsWith("\\") ? `${t}\\` : t; };
   const phpNs = () => {
     if (phpNsInfo) return phpNsInfo;
     // XW39B (review XW39 2, 3): `unscanned` holds the lower-case basenames of project .php files whose `namespace` line was
     // never read (skipped by the reader, past the cap or the budget, unreadable)
-    const info = (phpNsInfo = { project: new PfxTrie(), lib: new PfxTrie(), vendors: new Set<string>(), partial: truncated, unscanned: new Set<string>(), skippedOwn: truncated, psr: [] as PsrEntry[], files: [] as string[], psrBroken: skippedPaths.some((p) => /(^|\/)composer\.json$/.test(p) && !/(^|\/)vendor\//.test(p)) });
+    const info = (phpNsInfo = { project: new PfxTrie(), lib: new PfxTrie(), vendors: new Set<string>(), partial: truncated, unscanned: new Set<string>(), skippedOwn: truncated, psr: [] as PsrEntry[], files: [] as string[], classmap: false, psrBroken: skippedPaths.some((p) => /(^|\/)composer\.json$/.test(p) && !/(^|\/)vendor\//.test(p)) });
     // W11G (list item 14, decided): a project .php file the reader never read (outside vendor/) may declare any
     // namespace under any file name (`lib/helpers.php` holding `namespace Evil; class Base`): composer.lock prefixes then
     // carry no weight. Files the namespace scan passed over for its cap or budget keep the basename rule (their text
@@ -760,29 +764,69 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
     return lower.includes("\\") && (PHP_VENDORS.has(seg) || info.vendors.has(seg.replace(/[-_.]/g, "")));
   };
   const skippedSet = new Set(skippedPaths);
-  /** W11G-3 (list item 50, HIGH): the project file of a PHP class reached through Composer's autoloader (no require), the
-   *  way Composer's ClassLoader finds it: PSR-4 prefixes longest first (each folder in order), the PSR-4 fallback, then
-   *  PSR-0; prefixes match in their exact case (PHP names are never folded here: list item 52). The first candidate in the
-   *  listing wins; one the reader skipped (size, caps) is "unresolved". `strict`: a class whose file is nowhere (no
-   *  prefix, a missing file, a truncated listing, an unreadable composer.json) is "unresolved" (listed when the call
-   *  carries input, never quiet); not strict (an unqualified name of the file's own namespace): null, the usual reading */
-  const phpClassFile = (fq: string, strict: boolean): Target[] | "unresolved" | null => {
-    const info = phpNs(), cls = fq.replace(/^\\+/, ""), name = cls.slice(cls.lastIndexOf("\\") + 1);
-    const rank = (e: PsrEntry) => (e.psr0 ? 2 : 0) + (e.prefix ? 0 : 1);
-    const hits = info.psr.filter((e) => cls.startsWith(e.prefix)).sort((a, b) => rank(a) - rank(b) || b.prefix.length - a.prefix.length);
-    for (const e of hits) for (const d of e.dirs) {
-      const i = cls.lastIndexOf("\\");
-      const rel = e.psr0 ? `${cls.slice(0, i + 1).replace(/\\/g, "/")}${cls.slice(i + 1).replace(/_/g, "/")}.php` : `${cls.slice(e.prefix.length).replace(/\\/g, "/")}.php`;
-      const c = join(e.base, `${d}/${rel}`);
-      if (c === null) continue;
-      if (paths.has(c)) return [{ path: c, name }];
-      if (skippedSet.has(c)) return "unresolved";
+  /** W11G-3 (AUTO-SEC 10): the PSR map indexed once per scan: per composer.json folder, PSR-4 and PSR-0 prefix -> folders
+   *  (deduplicated). Past MAX_PSR_ENTRIES entries or MAX_PSR_DIRS folders for one prefix, the map is unknown (psrBroken:
+   *  listed, never quiet). `files` (autoload files the listing holds) is filtered once */
+  let psrIdx: { bases: { base: string; m4: Map<string, string[]>; m0: Map<string, string[]> }[]; files: string[] } | null = null;
+  const psrIndex = () => {
+    if (psrIdx) return psrIdx;
+    const info = phpNs();
+    const by = new Map<string, { base: string; m4: Map<string, string[]>; m0: Map<string, string[]> }>();
+    let n = 0;
+    for (const e of info.psr) {
+      if (++n > MAX_PSR_ENTRIES) { info.psrBroken = true; break; }
+      let b = by.get(e.base);
+      if (!b) by.set(e.base, (b = { base: e.base, m4: new Map(), m0: new Map() }));
+      const m = e.psr0 ? b.m0 : b.m4;
+      let l = m.get(e.prefix);
+      if (!l) m.set(e.prefix, (l = []));
+      for (const d of e.dirs) { if (l.includes(d)) continue; if (l.length >= MAX_PSR_DIRS) { info.psrBroken = true; break; } l.push(d); }
     }
-    return strict ? "unresolved" : null;
+    return (psrIdx = { bases: [...by.values()], files: info.files.filter((p) => paths.has(p) || skippedSet.has(p)) });
+  };
+  /** W11G-3 (list item 50, HIGH): the project file(s) of a PHP class reached through Composer's autoloader (no require),
+   *  the way Composer's ClassLoader finds it, per composer.json: PSR-4 prefixes longest first (each folder in order), the
+   *  PSR-4 fallback, then PSR-0; prefixes match in their exact case (PHP names are never folded here: list item 52).
+   *  AUTO-SEC 7 (HIGH): each composer.json (a monorepo's packages) is asked on its own and every distinct file found is
+   *  followed: one package's harmless class never hides another's of the same name. Never quiet: an unreadable map
+   *  (psrBroken: a skipped / unparsable / over-budget composer.json, a value of an unknown shape, past the index caps), a
+   *  candidate the reader skipped, or, in a truncated listing, a candidate absent before the one found is "unresolved"
+   *  (AUTO-SEC 9). Each probe is charged to the work budget ("over_budget" once spent, AUTO-SEC 10). A class found nowhere
+   *  is "unresolved" when `strict`; not strict (an unqualified name of the file's own namespace) it is "unresolved" when the
+   *  listing is truncated, a `classmap` may hold it or the file declares more than one namespace (`multiNs`), else null
+   *  (the usual reading) */
+  const phpClassFile = (fq: string, strict: boolean, multiNs = false): Target[] | "unresolved" | "over_budget" | null => {
+    const info = phpNs(), idx = psrIndex();
+    if (work < 0) return "over_budget";
+    if (info.psrBroken) return "unresolved";
+    const cls = fq.replace(/^\\+/, ""), i = cls.lastIndexOf("\\"), name = cls.slice(i + 1);
+    const pre: string[] = [];
+    for (let k = cls.indexOf("\\"); k >= 0 && k <= i; k = cls.indexOf("\\", k + 1)) pre.push(cls.slice(0, k + 1));
+    pre.reverse().push("");
+    const out: Target[] = [];
+    for (const b of idx.bases) {
+      if (--work < 0) return "over_budget";
+      let got: string | null = null;
+      probe: for (const psr0 of [false, true]) for (const p of pre) {
+        const dirs = (psr0 ? b.m0 : b.m4).get(p);
+        if (!dirs) continue;
+        const rel = psr0 ? `${cls.slice(0, i + 1).replace(/\\/g, "/")}${name.replace(/_/g, "/")}.php` : `${cls.slice(p.length).replace(/\\/g, "/")}.php`;
+        for (const d of dirs) {
+          if (--work < 0) return "over_budget";
+          const c = join(b.base, `${d}/${rel}`);
+          if (c === null) continue;
+          if (paths.has(c)) { got = c; break probe; }
+          if (skippedSet.has(c) || truncated) return "unresolved";
+        }
+      }
+      if (got !== null && !out.some((t) => t.path === got)) out.push({ path: got, name });
+    }
+    if (out.length) return out;
+    return strict || truncated || info.classmap || multiNs ? "unresolved" : null;
   };
 
   function parse(hf: HelperFile, path: string, lang: SinkLang): Links {
-    const L: Links = { bare: new Map(), ns: new Map(), star: [], siblings: [], nsNames: new Set(), unresolvedStar: false, libNames: new Set(), phpUses: new Map(), phpNamespaced: false, unknownNames: new Set(), phpUseBad: false, phpCls: new Map(), phpFn: new Map(), phpFileNs: "" };
+    const L: Links = { bare: new Map(), ns: new Map(), star: [], siblings: [], nsNames: new Set(), unresolvedStar: false, libNames: new Set(), phpUses: new Map(), phpNamespaced: false, unknownNames: new Set(), phpUseBad: false, phpCls: new Map(), phpFn: new Map(), phpFileNs: "", phpNsAll: [], phpUsesExact: new Set(), phpFnLower: new Set(), phpCaseOnly: new Set(), phpOwnClasses: new Set() };
     const { code, masked } = hf;
     const addBare = (local: string, t: Target[] | "unresolved") => { if (/^[A-Za-z_$][\w$]*$/.test(local)) { L.bare.set(local, t); L.nsNames.add(local); } };
     const addNs = (local: string, t: string[] | "unresolved") => { if (/^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$/.test(local)) { L.ns.set(local, t); L.nsNames.add(local); } };
@@ -937,12 +981,13 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
       const bindPhp = (map: Map<string, string[]>, local: string, fq: string) => { const g = fq.replace(/^\\+/, ""); const l = map.get(local); if (!l) map.set(local, [g]); else if (!l.includes(g)) l.push(g); };
       const one = (fq: string, alias?: string) => {
         const local = alias ?? fq.split("\\").pop()!;
-        if (local) L.phpUses.set(local.toLowerCase(), fq.replace(/^\\+/, ""));
+        if (local) { L.phpUses.set(local.toLowerCase(), fq.replace(/^\\+/, "")); L.phpUsesExact.add(local); }
         if (!phpLib(fq)) { if (local && fq.replace(/^\\+/, "").includes("\\")) bindPhp(L.phpCls, local, fq); return; } // XW37C (review item 5): positive evidence only
         if (local) L.libNames.add(local);
       };
       const fn = (fq: string, alias?: string) => {
         const local = alias ?? fq.split("\\").pop()!;
+        if (local) { L.phpFnLower.add(local.toLowerCase()); L.phpUsesExact.add(`\0${local}`); }
         if (local && fq.replace(/^\\+/, "").includes("\\") && !phpLib(fq)) bindPhp(L.phpFn, local, fq);
       };
       const ITEM = /^\\?([A-Za-z_][\w\\]*?)(?:[ \t\r\n]+as[ \t\r\n]+([A-Za-z_]\w*))?$/i; // XW39C (review PR42 M1): PHP keywords ignore case (`AS`)
@@ -999,7 +1044,11 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
         }
       }
       L.phpNamespaced = /(?:^|[;{}])[ \t\r\n]*namespace[ \t]+\\?[A-Za-z_]/i.test(masked); // XW39C M1: any case
-      L.phpFileNs = /(?:^|[;{}])[ \t\r\n]*[nN][aA][mM][eE][sS][pP][aA][cC][eE][ \t]+\\?([A-Za-z_][\w\\]*)/.exec(masked)?.[1] ?? "";
+      // W11G-3 (AUTO-SEC 9): every namespace the file declares (a file with two sets phpNsAll.length > 1: its unqualified
+      // and relative names are not placed by the first one alone) and the classes it declares itself (exact-case names)
+      for (const m of masked.matchAll(/(?:^|[;{}])[ \t\r\n]*[nN][aA][mM][eE][sS][pP][aA][cC][eE][ \t]+\\?([A-Za-z_][\w\\]*)/g)) if (!L.phpNsAll.includes(m[1])) L.phpNsAll.push(m[1]);
+      L.phpFileNs = L.phpNsAll[0] ?? "";
+      for (const m of masked.matchAll(/(?<![\w$:>])(?:class|trait|interface|enum)[ \t\r\n]+([A-Za-z_]\w*)/gi)) L.phpOwnClasses.add(m[1]);
       // W11G-3 (list item 50): a qualified name (`new \App\Pinger($h)`, `\App\Pinger::run($h)`, `Models\User::find($h)`,
       // `\App\run_ping($h)`) is bound under its last name (the follower asks for that name), resolved as PHP does: a
       // leading `\` is global, a first segment the file `use`s is that namespace, `namespace\X` and any other name are
@@ -1010,7 +1059,16 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
         if (n.startsWith("\\")) fq = n.slice(1);
         else {
           const [h, ...rest] = n.split("\\");
-          const u = h.toLowerCase() === "namespace" ? L.phpFileNs : L.phpUses.get(h.toLowerCase());
+          // W11G-3 (AUTO-SEC 8): the first segment matches a `use` in its exact case (names are never folded, list item
+          // 52); one that matches a `use` only in another case is listed (phpCaseOnly), never placed elsewhere
+          const nsKw = h.toLowerCase() === "namespace";
+          const u = nsKw ? L.phpFileNs : L.phpUsesExact.has(h) ? L.phpUses.get(h.toLowerCase()) : undefined;
+          if (u === undefined && !nsKw && L.phpUses.has(h.toLowerCase())) { L.phpCaseOnly.add(`${m[1] || m[3] === "::" ? "class" : ""}\0${n.slice(n.lastIndexOf("\\") + 1)}`); continue; }
+          if (u === undefined && L.phpNsAll.length > 1) {
+            // AUTO-SEC 9: a relative name in a file of several namespaces: every candidate is bound (followed or listed)
+            for (const ns of L.phpNsAll) bindPhp(m[1] || m[3] === "::" ? L.phpCls : L.phpFn, n.slice(n.lastIndexOf("\\") + 1), `${ns}\\${n}`);
+            continue;
+          }
           fq = u !== undefined ? [u, ...rest].filter(Boolean).join("\\") : L.phpFileNs ? `${L.phpFileNs}\\${n}` : n;
         }
         if (!fq.includes("\\") || phpLib(fq)) continue;
@@ -1212,8 +1270,12 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
         const fqs = (kind === "class" ? l.phpCls : l.phpFn).get(name);
         let list: string[];
         let strict = true;
+        // W11G-3 (AUTO-SEC 8): names compare in their exact case on both sides (never folded: list item 52). A name that
+        // matches a `use` only in another case is a name PHP may bind to that `use`: listed, never answered by another file
+        if (l.phpCaseOnly.has(`${kind ?? ""}\0${name}`)) return "unresolved";
+        if (!fqs && (kind === "class" ? !l.phpUsesExact.has(name) && l.phpUses.has(name.toLowerCase()) : l.phpFnLower.has(name.toLowerCase()) && !l.phpUsesExact.has(`\0${name}`))) return "unresolved";
         if (fqs) list = fqs;
-        else if (kind === "class" && l.phpFileNs && !l.phpUses.has(name.toLowerCase())) { list = [`${l.phpFileNs}\\${name}`]; strict = false; }
+        else if (kind === "class" && l.phpFileNs && !l.phpUsesExact.has(name) && !l.phpOwnClasses.has(name)) { list = [`${l.phpFileNs}\\${name}`]; strict = false; }
         else return null;
         const out: { file: HelperFile; name: string }[] = [];
         let unres = false;
@@ -1221,8 +1283,9 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
           const real = fq.slice(fq.lastIndexOf("\\") + 1);
           let got = false;
           if (kind === "class") {
-            const t = phpClassFile(fq, strict);
+            const t = phpClassFile(fq, strict, l.phpNsAll.length > 1);
             if (t === null) continue;
+            if (t === "over_budget") return t;
             if (t !== "unresolved") for (const x of t) {
               if (--work < 0) return "over_budget";
               const f = open(x.path, lang);
@@ -1231,9 +1294,9 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
             }
           } else {
             // PSR-4 maps classes only: a namespaced function comes from Composer's autoload `files`
-            const info = phpNs();
+            const info = phpNs(), idx = psrIndex();
             if (info.psrBroken) { unres = true; continue; }
-            const d = definers(info.files.filter((p) => paths.has(p) || skippedSet.has(p)), real);
+            const d = definers(idx.files, real);
             if (typeof d === "string") return d;
             for (const file of d) { out.push({ file, name: real }); got = true; }
           }
@@ -1247,7 +1310,7 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
       };
       const resolve = (name: string, ns?: string, kind?: "class"): XLink | undefined => {
         const l = get();
-        if (work < 0) return l.bare.has(name) || (ns !== undefined && (l.ns.has(ns) || l.bare.has(ns))) || l.star.length || l.siblings.length || l.unresolvedStar || (lang === "php" && (l.phpCls.has(name) || l.phpFn.has(name))) ? "over_budget" : undefined;
+        if (work < 0) return l.bare.has(name) || (ns !== undefined && (l.ns.has(ns) || l.bare.has(ns))) || l.star.length || l.siblings.length || l.unresolvedStar || (lang === "php" && (l.phpCls.has(name) || l.phpFn.has(name) || (kind === "class" && l.phpFileNs !== ""))) ? "over_budget" : undefined;
         if (lang === "php" && ns === undefined) { const a = phpAuto(name, kind); if (a !== null) return a; }
         if (ns !== undefined) {
           const t = l.ns.get(ns);
