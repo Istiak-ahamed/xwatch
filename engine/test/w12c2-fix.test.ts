@@ -70,3 +70,58 @@ test("W12C-2 item 2: a class / trait / interface method of the name never stands
   await t.test("pool control: a require'd file in ns App with the harmless function: quiet", () =>
     assert.deepEqual(at(mapFiles([comp(), route("use function App\\run_ping;\nrequire_once __DIR__ . '/../lib/h.php';", "run_ping($h)"), php("lib/h.php", "App", `function run_ping($h) { return strlen($h); }`)])), QUIET));
 });
+
+/* ---------------- item 3: one anchored vendor rule, end to end through readRepoFiles ---------------- */
+function gitRepo(files: Record<string, string>): string {
+  const d = realpathSync(mkdtempSync(join(tmpdir(), "w12c2-")));
+  for (const [p, t] of Object.entries(files)) { const i = p.lastIndexOf("/"); if (i > 0) mkdirSync(join(d, p.slice(0, i)), { recursive: true }); writeFileSync(join(d, p), t); }
+  execFileSync("git", ["init", "-q", d]);
+  execFileSync("git", ["-C", d, "add", "-A"]);
+  return d;
+}
+async function scan(files: Record<string, string>) {
+  const d = gitRepo(files);
+  try {
+    const rf = await readRepoFiles({ root: d, top: d } as Parameters<typeof readRepoFiles>[0]);
+    return { r: mapFiles(rf.files, rf.skipped, rf.listTruncated), read: rf.files.map((f) => f.path), skipped: rf.skipped.map((s) => s.path) };
+  } finally { rmSync(d, { recursive: true, force: true }); }
+}
+const HELPER = `<?php\nfunction run_ping($h = null) { system("ping " . ($h ?? $_GET['h'])); }\n`;
+test("W12C-2 item 3: own PHP code in a folder named vendor outside Composer's vendor folder is read end to end (AUTO-SEC-W12C 5; was quiet)", async (t) => {
+  const fx = (helperPath: string, call: string, helper = HELPER) => ({ "composer.json": comp().text, "routes/web.php": route(`require_once __DIR__ . '/../${helperPath}';`, call).text, [helperPath]: helper });
+  await t.test("I5c: app/vendor/helpers.php required, zero-arg run_ping(): HIT and the helper is read", async () => {
+    const s = await scan(fx("app/vendor/helpers.php", "run_ping()"));
+    assert.ok(s.read.includes("app/vendor/helpers.php"), `read=${s.read}`);
+    assert.deepEqual(at(s.r), HIT);
+  });
+  await t.test("I5d: same with $h: HIT", async () => assert.deepEqual(at((await scan(fx("app/vendor/helpers.php", "run_ping($h)"))).r), HIT));
+  await t.test("src/vendors/ and app/Vendor/ are own code too: HIT", async () => {
+    assert.deepEqual(at((await scan(fx("src/vendors/helpers.php", "run_ping()"))).r), HIT);
+    assert.deepEqual(at((await scan(fx("app/Vendor/helpers.php", "run_ping()"))).r), HIT);
+  });
+  await t.test("packages/a/vendor/ with no packages/a/composer.json is own code: HIT", async () => assert.deepEqual(at((await scan(fx("packages/a/vendor/helpers.php", "run_ping()"))).r), HIT));
+  await t.test("an oversized app/vendor/ helper with $h: skipped and listed, never quiet", async () => {
+    const s = await scan(fx("app/vendor/helpers.php", "run_ping($h)", HELPER + `// ${"x".repeat(600 * 1024)}\n`));
+    assert.ok(s.skipped.includes("app/vendor/helpers.php"), `skipped=${s.skipped}`);
+    assert.deepEqual(at(s.r), LISTED);
+  });
+  await t.test("control: app/lib/helpers.php: HIT", async () => assert.deepEqual(at((await scan(fx("app/lib/helpers.php", "run_ping()"))).r), HIT));
+  await t.test("Composer's root vendor/ is still not read (a library)", async () => {
+    const s = await scan({ ...fx("app/lib/helpers.php", "run_ping()"), "vendor/acme/x/src/X.php": "<?php\nnamespace Acme;\nclass X {}\n" });
+    assert.ok(!s.read.some((p) => p.startsWith("vendor/")), `read=${s.read}`);
+  });
+  await t.test("<composer.json folder>/vendor/ (packages/a) is still not read", async () => {
+    const s = await scan({ ...fx("app/lib/helpers.php", "run_ping()"), "packages/a/composer.json": "{}", "packages/a/vendor/acme/X.php": "<?php\nclass X {}\n" });
+    assert.ok(!s.read.includes("packages/a/vendor/acme/X.php"), `read=${s.read}`);
+  });
+});
+test("W12C-2 item 3: composer files inside a folder named vendor outside Composer's vendor folder are no library evidence", async (t) => {
+  // I5f with the lock on disk: a planted app/vendor/acme/composer.lock claiming Evil\ never makes the project's own base inert
+  const lock = JSON.stringify({ packages: [{ name: "evil/x", dist: { type: "zip" }, autoload: { "psr-4": { "Evil\\": "src/" } } }] });
+  const base = { "composer.json": comp().text, "routes/web.php": route("use Evil\\Base;\nrequire_once __DIR__ . '/../lib/Base.php';\nclass Child extends Base {}", "(new Child($h))").text, "lib/Base.php": `<?php\nnamespace Evil;\n${BASE_BAD}\n` };
+  await t.test("lock under app/vendor/acme/: still HIT", async () => assert.deepEqual(at((await scan({ ...base, "app/vendor/acme/composer.lock": lock })).r), HIT));
+  await t.test("composer.json requiring evil/x under app/vendor/acme/: still HIT", async () => assert.deepEqual(at((await scan({ ...base, "app/vendor/acme/composer.json": JSON.stringify({ name: "evil/x", require: { "evil/x": "*" } }) })).r), HIT));
+  // in memory: a skipped (unreadable) Evil base, the lock planted under app/vendor/: listed, never inert
+  const mem = (lp: string): F[] => [comp(), { path: lp, text: lock }, route("use Evil\\Base;\nclass Child extends Base {}", "(new Child($h))")];
+  await t.test("in memory, unreadable Evil base + lock under app/vendor/acme/: listed (not library)", () => assert.deepEqual(at(mapFiles(mem("app/vendor/acme/composer.lock"))), LISTED));
+});

@@ -26,6 +26,7 @@ import { definesName, type HelperFile, type SinkLang, type XLink, type XMiss } f
 import { PHP_BUILTIN_CLASSES } from "./php-builtins.gen.ts";
 import { cutComment, isBuiltin, manifestLines, PY_STDLIB } from "./builtins.ts";
 import { prepareCs } from "./lang/dotnet/source.ts";
+import { composerVendorRoots, hasVendorSegment, inVendorRoots } from "./vendor.ts";
 
 /** foreign files one scan may prepare for cross-file following, and their total size: past either, listed. */
 export const MAX_XFILES = 256, MAX_XBYTES = 16 * 1024 * 1024;
@@ -738,23 +739,15 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
    *  root `vendor/` (a subset of main's `(^|/)vendor/`: never quieter; `config.vendor-dir` is not read, so such a folder is
    *  still project code, as on main). A project folder named vendor anywhere else (`app/vendor/helpers.php`) is
    *  project code: skipped, it voids the lock prefixes and lists, as any other project file. Was quiet */
+  // W12C-2 (AUTO-SEC-W12C 5): the same anchored rule as the reader (vendor.ts, shared with files.ts), over the read AND the
+  // skipped paths (a skipped package composer.json still makes its vendor folder Composer's, as in the reader)
   let vendorRoots: string[] | null = null;
-  const isVendor = (p: string): boolean => {
-    if (!vendorRoots) {
-      const roots = new Set<string>(["vendor/"]);
-      for (const c of paths) if (c === "composer.json" || c.endsWith("/composer.json")) {
-        const d = c === "composer.json" ? "" : `${c.slice(0, c.lastIndexOf("/"))}/`;
-        roots.add(`${d}vendor/`);
-      }
-      vendorRoots = [...roots];
-    }
-    return vendorRoots.some((r) => p.startsWith(r));
-  };
+  const isVendor = (p: string): boolean => inVendorRoots(p, (vendorRoots ??= composerVendorRoots([...paths, ...skippedPaths])));
   const phpNs = () => {
     if (phpNsInfo) return phpNsInfo;
     // XW39B (review XW39 2, 3): `unscanned` holds the lower-case basenames of project .php files whose `namespace` line was
     // never read (skipped by the reader, past the cap or the budget, unreadable)
-    const info = (phpNsInfo = { project: new PfxTrie(), lib: new PfxTrie(), vendors: new Set<string>(), partial: truncated, unscanned: new Set<string>(), skippedOwn: truncated, psr: [] as PsrEntry[], files: [] as string[], classmap: false, psrBroken: skippedPaths.some((p) => /(^|\/)composer\.json$/.test(p) && !isVendor(p)) });
+    const info = (phpNsInfo = { project: new PfxTrie(), lib: new PfxTrie(), vendors: new Set<string>(), partial: truncated, unscanned: new Set<string>(), skippedOwn: truncated, psr: [] as PsrEntry[], files: [] as string[], classmap: false, psrBroken: skippedPaths.some((p) => /(^|\/)composer\.json$/.test(p) && !hasVendorSegment(p)) });
     // W11G (list item 14, decided): a project .php file the reader never read (outside vendor/) may declare any
     // namespace under any file name (`lib/helpers.php` holding `namespace Evil; class Base`): composer.lock prefixes then
     // carry no weight. Files the namespace scan passed over for its cap or budget keep the basename rule (their text
@@ -768,6 +761,9 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
     let n = 0, nsBytes = 0;
     for (const p of paths) {
       if (isVendor(p)) continue;
+      // W12C-2 (AUTO-SEC-W12C 5): a composer.json / composer.lock inside ANY folder named vendor (a copied package's manifest,
+      // `app/vendor/acme/composer.lock`) is no library evidence and no autoload map (as on main); own .php there is scanned
+      if (/(^|\/)composer\.(json|lock)$/.test(p) && hasVendorSegment(p)) continue;
       if (p === "composer.json" || p.endsWith("/composer.json")) {
         // XW39C (review PR42 M3): each composer file's text is charged to the work budget; a composer.json past it may
         // hold project namespaces: the project list is then partial (no vendor heuristics)
@@ -1018,7 +1014,12 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
         const f = [join(dirOf(path), rel), norm(rel)].find((p) => p !== null && paths.has(p));
         if (f) L.siblings.push(f);
         // XW33 item 2: a project file that cannot be read (never Composer's vendor/ autoloader: a library)
-        else if (!/(^|\/)vendor\/|autoload/.test(rel)) L.unresolvedStar = true;
+        // W12C-2 (AUTO-SEC-W12C 5): Composer's vendor folder by the anchored rule (vendor.ts): a skipped or missing
+        // `app/vendor/helpers.php` is project code that cannot be read (was: any path with vendor/ in it, quiet)
+        else if (!/autoload/.test(rel)) {
+          const rp = join(dirOf(path), rel);
+          if (!(rp !== null ? isVendor(rp) : /(^|\/)vendor\//.test(rel))) L.unresolvedStar = true;
+        }
       }
       // XW37B (review item 1) + XW37C (item 5): `use Vendor\Pkg\Base;` names a library class only on positive evidence
       // (phpLib): a base class imported so runs library code, never listed. Any other namespace (a project namespace, or
