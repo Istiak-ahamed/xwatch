@@ -147,7 +147,7 @@ export async function runCheck(argv: readonly string[], env: { [k: string]: stri
           const close = args.export.onlyProven
             ? { enabled: false, why: "--only-proven sends proven findings only, so nothing was closed" }
             : !scope.ok ? { enabled: false, why: scope.why }
-            : { enabled: true, notAssessedFiles: closeKeepFiles(r), offline: r.mode === "offline", checked: r.checked, incomplete: aiIncomplete(r.ai) };
+            : { enabled: true, notAssessedFiles: closeKeepFiles(r), offline: r.mode === "offline", checked: r.checked, sent: r.routesSent, incomplete: aiIncomplete(r.ai) };
           const rs = await uploadExports(list, args.export, { repoId, run: "check", now, toolVersion: PACKAGE_VERSION, close }, { env, homedir: seams.homedir, ...seams.upload });
           if (!describeUpload(rs, (l) => io.stderr(`xwatch check: ${l}\n`))) return 2;
         }

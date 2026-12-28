@@ -346,3 +346,20 @@ test("xwatch check --upload: a pull-request run closes nothing, and a later PR r
     assert.deepEqual(active(), []);
   } finally { await m.close(); }
 });
+
+test("Security Hub: a partial brain check (checked < sent) closes nothing; an online run keeps baseline findings open", async () => {
+  const list = fromLocal(findings(1), { repoId: REPO });
+  for (const [close, open, closes] of [
+    [{ ...OPEN, checked: 2, sent: 3 }, [openHub("xwatch/brain-gone", { "xwatch/origin": "brain" })], 0],
+    [{ ...OPEN, checked: 3, sent: 3 }, [openHub("xwatch/brain-gone", { "xwatch/origin": "brain" })], 1],
+    [{ ...OPEN, checked: 3, sent: 3, offline: false }, [openHub("xwatch/base-gone", { "xwatch/origin": "baseline" })], 0],
+    [{ ...OPEN, checked: 3, sent: 3, offline: true }, [openHub("xwatch/base-gone", { "xwatch/origin": "baseline" })], 1],
+  ] as [ClosePolicy, Record<string, unknown>[], number][]) {
+    const m = await mock(hub(open));
+    try {
+      const rs = await uploadExports(list, args(), { repoId: REPO, run: "check", now: NOW, close }, { env: ENV_AWS, endpoints: { securityhub: m.url } });
+      assert.equal(rs[0]!.closed, closes, JSON.stringify(close) + JSON.stringify(rs[0]));
+      if (close.checked! < close.sent!) assert.match(rs[0]!.closeNote ?? "", /only 2 of 3 routes were checked/);
+    } finally { await m.close(); }
+  }
+});

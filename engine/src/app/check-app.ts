@@ -59,6 +59,8 @@ export interface AppCheckResult {
   consent: ConsentStatus;
   picture: { framework: string; signIn: string; routes: number; money: number; ai: number; customerData: number; admin: number };
   checked: number;
+  /** routes put in the summary (sent to the brain when online): checked < routesSent = a partial check. */
+  routesSent?: number;
   areas: number | null;
   findings: ReportFinding[];
   notAssessed: NotAssessed[];
@@ -295,7 +297,7 @@ export async function runAppCheck(repoTop: string, deps: AppCheckDeps): Promise<
           tips = at >= 0 ? closing.map((l, i) => (i === at ? xguardTip(findings) : l)) : [xguardTip(findings), ...closing];
         }
         return {
-          mode: "online", offlineWhy: null, consent, picture, checked: res.answer.coverage.routesChecked, areas: res.answer.coverage.areas,
+          mode: "online", offlineWhy: null, consent, picture, checked: res.answer.coverage.routesChecked, routesSent: built.summary.routes.length, areas: res.answer.coverage.areas,
           findings, notAssessed, closing, tips: noTips ? [] : tips, sentLog, infra, ai,
         };
       }
@@ -303,7 +305,7 @@ export async function runAppCheck(repoTop: string, deps: AppCheckDeps): Promise<
     }
   }
   const findings = [...baselineFindings(built.summary).map((f) => toReport(f, "baseline")).filter((f): f is ReportFinding => f !== null), ...local].sort(sortF);
-  return { mode: "offline", offlineWhy: why, consent, picture, checked: built.summary.routes.length, areas: null, findings, notAssessed, closing: [], tips: noTips ? [] : clientTips(findings, picture, liveRoutes), sentLog, infra, ai };
+  return { mode: "offline", offlineWhy: why, consent, picture, checked: built.summary.routes.length, routesSent: built.summary.routes.length, areas: null, findings, notAssessed, closing: [], tips: noTips ? [] : clientTips(findings, picture, liveRoutes), sentLog, infra, ai };
 }
 
 // ---- rendering ----

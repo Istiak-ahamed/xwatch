@@ -10,7 +10,9 @@
  * must never go quiet), so nothing is closed when:
  *   - the run is narrower than a full one (`scan` reads only the changed paths; `--only-proven`), or the caller says so;
  *   - any import of this run failed, the run checked zero routes, or a reader stopped early (failed or hit a cap);
- *   - (per finding) its file is "Not assessed" this run, or it came from the brain and this run was offline.
+ *   - the brain checked fewer routes than it was sent (a partial check);
+ *   - (per finding) its file is "Not assessed" this run, or its own check family did not run: a brain finding on an
+ *     offline run, a baseline finding on an online run.
  */
 import { exportAsff, asffBatches, asffProductArn } from "./asff.ts";
 import { exportScc } from "./scc.ts";
@@ -35,6 +37,8 @@ export interface ClosePolicy {
   offline?: boolean;
   /** routes this run checked; 0 = nothing is closed (even when other readers found something). */
   checked?: number;
+  /** routes this run sent to be checked: checked < sent (a partial brain check) = nothing is closed. */
+  sent?: number;
   /** a reader of this run stopped early (failed or hit a cap): nothing is closed, with this reason. */
   incomplete?: string;
 }
@@ -69,6 +73,7 @@ function closeBlock(o: UploadOptions, failed: number, _current: number): string 
   if (failed > 0) return "some findings did not import, so nothing was closed";
   if (o.close.incomplete) return `${o.close.incomplete}, so nothing was closed`;
   if ((o.close.checked ?? 1) === 0) return "this run checked no routes, so nothing was closed";
+  if (o.close.sent !== undefined && (o.close.checked ?? 0) < o.close.sent) return `only ${o.close.checked ?? 0} of ${o.close.sent} routes were checked, so nothing was closed`;
   return undefined;
 }
 
@@ -76,6 +81,7 @@ function closeBlock(o: UploadOptions, failed: number, _current: number): string 
 function keepOpen(o: UploadOptions, origin: unknown, file: unknown): boolean {
   if (typeof file === "string" && o.close.notAssessedFiles?.has(file)) return true;
   if (o.close.offline && origin === "brain") return true;
+  if (!o.close.offline && origin === "baseline") return true; // baseline checks run offline only: an online run cannot say it is fixed
   return false;
 }
 
