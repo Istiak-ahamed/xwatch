@@ -51,6 +51,9 @@ test("W11G-4 F2: a qualified name of the same short name never replaces the unqu
   await t.test("N18 quiet twin: both SAFE", () => assert.deepEqual(at(mapFiles(n18(SAFE, SAFE))), QUIET));
   const n7 = (files: string, lib: string) => [comp({ ...PSR4, files: ["app/h.php"] }), route(REQH, "\\App\\run($h) . run($h)"), php("app/h.php", "App", files), php("lib/h.php", "", lib)];
   await t.test("N7: \\App\\run harmless in files, require'd global run BAD", () => assert.deepEqual(at(mapFiles(n7(FN_SAFE, FN_BAD))), HIT));
+  const n7c = (lib: string) => [comp(), route(REQH, "\\App\\run('x') . run('x')"), php("lib/h.php", "", lib)];
+  await t.test("N7b: \\App\\run unplaceable, require'd global run reads $_GET (constant arguments): followed", () => assert.deepEqual(at(mapFiles(n7c(`function run($x) { system("ping " . $_GET['h']); }`))), HIT));
+  await t.test("N7b quiet twin: require'd run harmless", () => assert.deepEqual(at(mapFiles(n7c(`function run($x) { return strlen($_GET['h']); }`))), QUIET));
   await t.test("N7 quiet twin: both harmless", () => assert.deepEqual(at(mapFiles(n7(FN_SAFE, FN_SAFE))), QUIET));
 });
 test("W11G-4 F3: in a namespaced file the own-namespace class is always tried next to a qualified one (was silent)", async (t) => {
@@ -83,5 +86,8 @@ test("W11G-4 AUTO-SEC 12-15: classes called in a file of several namespace secti
   await t.test("13 quiet twin: constant argument", () => assert.deepEqual(at(mapFiles([comp(), { path: "routes/web.php", text: `<?php\nnamespace App { class Unused {} }\nnamespace {\nuse Illuminate\\Support\\Facades\\Route;\nuse Illuminate\\Http\\Request;\nRoute::get('/x', function (Request $request) {\n    $h = $request->query('h');\n    return (new Pinger('x'));\n});\n}\n` }, pinger(SAFE)])), QUIET));
   await t.test("14: a qualified name through one section's `use` in another section", () => assert.deepEqual(at(mapFiles([comp(AB), sect("namespace A;\nuse App\\Net;", "namespace B;", "Net\\Pinger::run($h)"), pinger(SAFE, "app/Net/Pinger.php", "App\\Net"), pinger(BAD, "b/Net/Pinger.php", "B\\Net")])), LISTED));
   await t.test("14 quiet twin: constant argument", () => assert.deepEqual(at(mapFiles([comp(AB), sect("namespace A;\nuse App\\Net;", "namespace B;", "Net\\Pinger::run('x')"), pinger(SAFE, "app/Net/Pinger.php", "App\\Net"), pinger(BAD, "b/Net/Pinger.php", "B\\Net")])), QUIET));
+  const fn14 = (call: string) => [comp({ ...PSR4, files: ["app/h.php"] }), sect("namespace A;\nuse App\\Net;", "namespace B;", call), php("app/h.php", "App\\Net", `function run_ping($h) { return strlen($h); }`)];
+  await t.test("14 (function): `Net\\run_ping($h)` through another section's `use`", () => assert.deepEqual(at(mapFiles(fn14("Net\\run_ping($h)"))), LISTED));
+  await t.test("14 (function) quiet twin: constant argument", () => assert.deepEqual(at(mapFiles(fn14("Net\\run_ping('x')"))), QUIET));
   await t.test("single namespace baseline: use'd SAFE class stays quiet", () => assert.deepEqual(at(mapFiles([comp(AB), sect("namespace B;", "use App\\Pinger;", "(new Pinger($h))"), pinger(SAFE), pinger(BAD, "b/Pinger.php", "B")])), QUIET));
 });

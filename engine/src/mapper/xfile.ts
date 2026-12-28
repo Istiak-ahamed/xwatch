@@ -1083,7 +1083,7 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
           if (u === undefined && !nsKw && L.phpUses.has(h.toLowerCase())) { L.phpCaseOnly.add(`${m[1] || m[3] === "::" ? "class" : ""}\0${n.slice(n.lastIndexOf("\\") + 1)}`); continue; }
           // W11G-4 (AUTO-SEC 12-15): a file of several namespaces is listed whole by phpAuto (each call's section is not
           // tracked): nothing is bound here (no per-namespace expansion to charge)
-          if (L.phpNsAll.length > 1) continue;
+          if (L.phpNsAll.length > 1) { bindPhp(m[1] || m[3] === "::" ? L.phpCls : L.phpFn, n.slice(n.lastIndexOf("\\") + 1), n); continue; }
           fq = u !== undefined ? [u, ...rest].filter(Boolean).join("\\") : L.phpFileNs ? `${L.phpFileNs}\\${n}` : n;
         }
         if (!fq.includes("\\") || phpLib(fq)) continue;
@@ -1319,6 +1319,7 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
         let unres = false;
         /** fq of a candidate the autoload map could not place, still waiting for an exact FQCN match (AUTO-SEC 11) */
         const pending: string[] = [];
+        let poolHit = false;
         const reals = new Set<string>();
         for (const { fq, strict } of list) {
           const real = fq.slice(fq.lastIndexOf("\\") + 1), fns = fq.slice(0, Math.max(0, fq.lastIndexOf("\\")));
@@ -1370,7 +1371,7 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
           if (pr === "over_budget") return pr;
           if (pr === "unresolved") { unres = true; continue; }
           for (const x of pr ?? []) {
-            add(x.file, x.name);
+            add(x.file, x.name); poolHit = true;
             const d = phpDecl(x.file);
             const has = kind === "class" ? d.classes.has(real) : true;
             for (let i = pending.length - 1; i >= 0; i--) {
@@ -1379,12 +1380,15 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
             }
           }
         }
-        if (unres || pending.length) return "unresolved";
+        // a candidate still unplaceable is listed, except when the pool found the short name: one link key serves both the
+        // qualified and the unqualified call (`\App\run('x') . run('x')`), and "unresolved" lists only a call that carries
+        // input, so the pool's file (main's reading, which the unqualified call reaches) is followed, never dropped
+        if (unres || (pending.length && !poolHit)) return "unresolved";
         return out.length ? out : null;
       };
       const resolve = (name: string, ns?: string, kind?: "class"): XLink | undefined => {
         const l = get();
-        if (work < 0) return l.bare.has(name) || (ns !== undefined && (l.ns.has(ns) || l.bare.has(ns))) || l.star.length || l.siblings.length || l.unresolvedStar || (lang === "php" && (l.phpCls.has(name) || l.phpFn.has(name) || (kind === "class" && l.phpFileNs !== ""))) ? "over_budget" : undefined;
+        if (work < 0) return l.bare.has(name) || (ns !== undefined && (l.ns.has(ns) || l.bare.has(ns))) || l.star.length || l.siblings.length || l.unresolvedStar || (lang === "php" && (l.phpCls.has(name) || l.phpFn.has(name) || (kind === "class" && (l.phpFileNs !== "" || l.phpNsAll.length > 1)))) ? "over_budget" : undefined;
         if (lang === "php" && ns === undefined) { const a = phpAuto(name, kind); if (a !== null) return a; }
         if (ns !== undefined) {
           const t = l.ns.get(ns);
