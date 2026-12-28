@@ -1186,9 +1186,7 @@ export interface HelperFile {
 /** W12C (XWATCH list 54): a list of targets may also carry `unres`: every target is followed AND the call is listed when it
  *  carries input (a PHP candidate the autoload map cannot place next to a required file that declares the short name, an
  *  autoload `files` entry that cannot be read next to a pool hit). A reader that ignores `unres` reads exactly as before */
-/** W13A (list 56): "case_only" = a PHP name that matches a project `use` only in another case and was found nowhere: listed
- *  like "unresolved", and ALSO for a call that carries no input (PHP names are case-insensitive: it may be that helper) */
-export type XMiss = "unresolved" | "over_budget" | "case_only";
+export type XMiss = "unresolved" | "over_budget";
 export type XTargets = { file: HelperFile; name: string }[] & { unres?: XMiss };
 export type XLink = XTargets | XMiss;
 /** cross-file hops followed from the handler's file (handler file -> helper file -> its helper file); a tainted call
@@ -2225,7 +2223,7 @@ function followHelpers(own: { res: SinkResult; ctx: HandlerCtx }, code: string, 
     if (ns === undefined && !isNew) { const l = sc.ix.byName.get(name); if (l) return [{ defs: l, sc }]; }
     const go = (f: HelperFile, n: string, q: string | undefined, x: number, seen: Set<string>): Groups | XMiss | undefined => {
       const ln = f.link?.(n, q, isNew ? "class" : undefined);
-      if (ln === undefined || typeof ln === "string") return ln;
+      if (ln === undefined || ln === "unresolved" || ln === "over_budget") return ln;
       if (x + 1 > MAX_XFILE_DEPTH) return "over_budget";
       const found: Groups = [];
       let types = 0;
@@ -2277,9 +2275,8 @@ function followHelpers(own: { res: SinkResult; ctx: HandlerCtx }, code: string, 
   const reads = (d: HelperDef, hCode: string, hMasked: string) => (d.reads ??= readsRequest(hCode, hMasked, R, lang));
   const namesHelper = (t: string, sc: Scope) => { for (const m of t.matchAll(/[A-Za-z_$][\w$]*([!?])?/g)) if (sc.ix.byName.has(m[0]) || (m[1] && sc.ix.byName.has(m[0].slice(0, -1))) || sc.file.link?.(m[0]) !== undefined) return true; return false; };
   /** XW33: a call into another file that cannot be followed: listed when it carries input */
-  const notFollowed = (r: XMiss, ctx: HandlerCtx, bodyCode: string, bodyMasked: string, open: number, end: number) => {
+  const notFollowed = (r: "unresolved" | "over_budget", ctx: HandlerCtx, bodyCode: string, bodyMasked: string, open: number, end: number) => {
     const e = end > open ? end : Math.min(bodyMasked.length, open + 4000);
-    if (r === "case_only") { unread = true; return; } // W13A (list 56): listed even with no input
     if (ctx.carries({ code: bodyCode.slice(open, e), masked: bodyMasked.slice(open, e) })) { if (r === "unresolved") unread = true; else over = true; }
   };
   const visit = (bodyCode: string, bodyMasked: string, ctx: HandlerCtx, depth: number, table: Int32Array = ctx.table, sc: Scope = root) => {
@@ -2517,7 +2514,7 @@ function followHelpers(own: { res: SinkResult; ctx: HandlerCtx }, code: string, 
             else if (c === ",") { args.push({ code: bodyCode.slice(s, i), masked: bodyMasked.slice(s, i) }); s = i + 1; }
           }
           if (bodyMasked.slice(s, to).trim()) args.push({ code: bodyCode.slice(s, to), masked: bodyMasked.slice(s, to) });
-          if (miss) { if (ctx.carries({ code: bodyCode.slice(from, to), masked: bodyMasked.slice(from, to) })) { if (miss !== "over_budget") unread = true; else over = true; } }
+          if (miss) { if (ctx.carries({ code: bodyCode.slice(from, to), masked: bodyMasked.slice(from, to) })) { if (miss === "unresolved") unread = true; else over = true; } }
           if (groups) for (const g of groups) if (site(g.defs, args, ctx, depth, g.sc)) return;
         }
         RUBY_NEXT.lastIndex = from;
@@ -2532,7 +2529,7 @@ function followHelpers(own: { res: SinkResult; ctx: HandlerCtx }, code: string, 
       if (work < 0) return;
       // XW33 item 6: a name from a require_relative file too (listed as unread when it cannot be read)
       let kind: "over" | "unread" | null = ix.byName.has(m[1]) ? "over" : null;
-      if (!kind && sc.file.link) { const r = lookup(m[1], sc); kind = r === undefined ? null : r === "unresolved" || r === "case_only" ? "unread" : "over"; }
+      if (!kind && sc.file.link) { const r = lookup(m[1], sc); kind = r === undefined ? null : r === "unresolved" ? "unread" : "over"; }
       if (!kind) continue;
       const from = m.index! + m[0].length, nl = bodyMasked.indexOf("\n", from), e = Math.min(nl < 0 ? bodyMasked.length : nl, from + MULTI_CHARS);
       work -= 1 + (e - from);

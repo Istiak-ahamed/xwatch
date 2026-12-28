@@ -108,7 +108,7 @@ type Target = { path: string; name: string };
  *  nowhere else (and not a language built-in) is then "unresolved", never silently a library call. */
 /** phpUses / phpNamespaced (XW39, 0.2.10 item 5): every `use` of a PHP file (lower-case local name -> fully qualified
  *  name) and whether the file declares a namespace: a base class is resolved the way PHP resolves it */
-interface Links { bare: Map<string, Target[] | "unresolved">; ns: Map<string, string[] | "unresolved">; star: string[]; siblings: string[]; nsNames: Set<string>; unresolvedStar: boolean; libNames: Set<string>; phpUses: Map<string, string>; phpNamespaced: boolean; unknownNames: Set<string>; phpUseBad: boolean; phpCls: Map<string, string[]>; phpFn: Map<string, string[]>; phpFileNs: string; phpNsAll: string[]; phpUsesExact: Set<string>; phpFnLower: Set<string>; phpCaseOnly: Set<string>; phpCaseHead: Set<string>; phpOwnClasses: Set<string> }
+interface Links { bare: Map<string, Target[] | "unresolved">; ns: Map<string, string[] | "unresolved">; star: string[]; siblings: string[]; nsNames: Set<string>; unresolvedStar: boolean; libNames: Set<string>; phpUses: Map<string, string>; phpNamespaced: boolean; unknownNames: Set<string>; phpUseBad: boolean; phpCls: Map<string, string[]>; phpFn: Map<string, string[]>; phpFileNs: string; phpNsAll: string[]; phpUsesExact: Set<string>; phpFnLower: Set<string>; phpCaseOnly: Set<string>; phpOwnClasses: Set<string> }
 
 /** XW39: the built-in name tables live in builtins.ts (a leaf module: sinks.ts reads them too, with no import cycle) */
 export { isBuiltin };
@@ -877,7 +877,7 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
   };
 
   function parse(hf: HelperFile, path: string, lang: SinkLang): Links {
-    const L: Links = { bare: new Map(), ns: new Map(), star: [], siblings: [], nsNames: new Set(), unresolvedStar: false, libNames: new Set(), phpUses: new Map(), phpNamespaced: false, unknownNames: new Set(), phpUseBad: false, phpCls: new Map(), phpFn: new Map(), phpFileNs: "", phpNsAll: [], phpUsesExact: new Set(), phpFnLower: new Set(), phpCaseOnly: new Set(), phpCaseHead: new Set(), phpOwnClasses: new Set() };
+    const L: Links = { bare: new Map(), ns: new Map(), star: [], siblings: [], nsNames: new Set(), unresolvedStar: false, libNames: new Set(), phpUses: new Map(), phpNamespaced: false, unknownNames: new Set(), phpUseBad: false, phpCls: new Map(), phpFn: new Map(), phpFileNs: "", phpNsAll: [], phpUsesExact: new Set(), phpFnLower: new Set(), phpCaseOnly: new Set(), phpOwnClasses: new Set() };
     const { code, masked } = hf;
     const addBare = (local: string, t: Target[] | "unresolved") => { if (/^[A-Za-z_$][\w$]*$/.test(local)) { L.bare.set(local, t); L.nsNames.add(local); } };
     const addNs = (local: string, t: string[] | "unresolved") => { if (/^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$/.test(local)) { L.ns.set(local, t); L.nsNames.add(local); } };
@@ -1133,7 +1133,7 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
           const u = nsKw ? L.phpFileNs : L.phpUsesExact.has(h) ? L.phpUses.get(h.toLowerCase()) : undefined;
           // W12C (list 55): it marks the short name (phpCaseOnly: its own reading is kept, the call is listed too when it
           // carries input), never "unresolved" in place of the pool
-          if (u === undefined && !nsKw && L.phpUses.has(h.toLowerCase())) { const ck = `${m[1] || m[3] === "::" ? "class" : ""}\0${n.slice(n.lastIndexOf("\\") + 1)}`; L.phpCaseOnly.add(ck); L.phpCaseHead.add(ck); continue; }
+          if (u === undefined && !nsKw && L.phpUses.has(h.toLowerCase())) { L.phpCaseOnly.add(`${m[1] || m[3] === "::" ? "class" : ""}\0${n.slice(n.lastIndexOf("\\") + 1)}`); continue; }
           // W11G-4 (AUTO-SEC 12-15): a file of several namespaces is listed whole by phpAuto (each call's section is not
           // tracked): nothing is bound here (no per-namespace expansion to charge)
           if (L.phpNsAll.length > 1) { const mp = m[1] || m[3] === "::" ? L.phpCls : L.phpFn, sn = n.slice(n.lastIndexOf("\\") + 1); if (!mp.has(sn)) mp.set(sn, [n]); continue; } // AUTO-SEC 19: the short name once
@@ -1334,38 +1334,8 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
         if (cache.has(k)) return cache.get(k);
         let v = resolve(name, ns, kind);
         if (lang === "php" && ns === undefined && get().phpCaseOnly.has(`${kind ?? ""}\0${name}`)) v = caseOnly(v);
-        // W13A (list 56): a qualified head that matches a `use` only in another case, with nothing found: listed even for a
-        // zero-argument call
-        if (v === "unresolved" && lang === "php" && ns === undefined && get().phpCaseHead.has(`${kind ?? ""}\0${name}`)) v = "case_only";
-        // W13A (list 56, item 52): a PHP name found nowhere that a required / included file declares only in another case
-        // (`RUN_PING()` next to `function run_ping`, `new pinger()` next to `class Pinger`): PHP binds it there, so it is
-        // listed, even for a zero-argument call. The name is never folded to follow a target (REVIEW-XW-PR45-R2)
-        if (v === undefined && lang === "php" && ns === undefined && poolCase(name)) v = "case_only";
         cache.set(k, v);
         return v;
-      };
-      /** W13A (list 56): does a file the required / included pool reaches declare `name` only in another case? Walks the
-       *  same pool (depth 6, 256 files); a spent budget answers true (listed, never quiet) */
-      const poolCase = (name: string): boolean => {
-        const l = get(), low = name.toLowerCase(), seen = new Set<string>([path]);
-        let q = [...l.star, ...l.siblings];
-        for (let d = 0, n = 0; q.length && d <= 6; d++) {
-          const next: string[] = [];
-          for (const p of q) {
-            if (seen.has(p)) continue;
-            seen.add(p);
-            if (++n > 256 || --work < 0) return true;
-            const f = open(p, lang);
-            if (typeof f === "string") continue;
-            if (!declCache.has(f)) { work -= f.masked.length; declCache.set(f, declaredNames(f.masked, lang)); }
-            for (const x of declCache.get(f)!) if (x !== name && x.toLowerCase() === low) return true;
-            if (work < 0) return true;
-            const sub = linksOf.get(f)?.();
-            if (sub) next.push(...sub.star, ...sub.siblings);
-          }
-          q = next;
-        }
-        return false;
       };
       /** the files a wildcard / same-package / required file pool reaches that hold `name` */
       const poolFind = (name: string): XLink | undefined => {
@@ -1401,11 +1371,9 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
         // matches a `use` only in another case is a name PHP may bind to that `use`: listed, never quiet.
         // W11G-6 (VERIFY-XW-PR46-R3 X2..X9b): the require'd / included pool is searched first (main's reading: a required
         // helper of that exact name is followed); only when the pool has no hit is the case-only name listed
-        // W13A (XWATCH list 56, item 52): found nowhere, the case-only name is "case_only": listed even for a zero-argument
-        // call (a helper that reads the request itself was quiet). Names are never folded to follow (REVIEW-XW-PR45-R2)
         if (!fqs && (kind === "class" ? !l.phpUsesExact.has(name) && l.phpUses.has(name.toLowerCase()) : l.phpFnLower.has(name.toLowerCase()) && !l.phpUsesExact.has(`\0${name}`))) {
           const pr = poolFind(name);
-          return pr === "over_budget" || (Array.isArray(pr) && pr.length) ? pr : "case_only";
+          return pr === "over_budget" || (Array.isArray(pr) && pr.length) ? pr : "unresolved";
         }
         // W11G-4 (F2, F3): the candidates are the bound names (a `use`, every qualified name of that short name) PLUS the
         // unqualified call's own resolution: the own-namespace class when no exact `use` names it (F3: `Sub\Pinger::run()`
