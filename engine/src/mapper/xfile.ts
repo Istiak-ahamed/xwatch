@@ -42,7 +42,8 @@ const DECL_PHP = new RegExp(DECL.source, "gmi");
 export function declaredNames(masked: string, lang?: SinkLang): Set<string> {
   const out = new Set<string>();
   for (const m of masked.matchAll(lang === "php" ? DECL_PHP : DECL)) {
-    const n = m[1] ?? m[3] ?? m[4];
+    // W11G (list item 16): PHP class / function names ignore case: stored folded (`declares` folds the name it asks for)
+    const n = lang === "php" ? (m[1] ?? m[3] ?? m[4]).toLowerCase() : m[1] ?? m[3] ?? m[4];
     out.add(n);
     if (m[2]) out.add(n + m[2]);
   }
@@ -1011,7 +1012,7 @@ export function makeLinker(paths: ReadonlySet<string>, textOf: (p: string) => st
   const declares = (f: HelperFile, name: string, lang?: SinkLang): boolean => {
     let set = declCache.get(f);
     if (!set) { work -= f.masked.length; declCache.set(f, (set = declaredNames(f.masked, lang))); }
-    return set.has(name);
+    return set.has(lang === "php" ? name.toLowerCase() : name);
   };
   /** XW33 item 2: the files reachable through wildcards / same-package / required files that hold `name`, following
    *  their own wildcards (a barrel of barrels, an include of an include), each file once. */

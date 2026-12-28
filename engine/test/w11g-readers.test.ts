@@ -40,3 +40,23 @@ test("W11G-17: JS twin: a class in the handler file with a base from an unreadab
   assert.ok(at(mapFiles([pkg, app(`const { Base } = require("./gone");`)])).skipped.includes("calls_unread"));
   assert.deepEqual(at(mapFiles([pkg, app(`const { Base } = require("./gone");`, `"x"`)])), QUIET);
 });
+
+/* ---------------- item 16: PHP class, function and method names ignore case ---------------- */
+const comp = (extra: Record<string, unknown> = {}): F => ({ path: "composer.json", text: JSON.stringify({ require: { "laravel/framework": "^11.0" }, ...extra }) });
+const PSR4 = { autoload: { "psr-4": { "App\\": "app/" } } };
+const phpRoute = (call: string, extra = ""): F => ({ path: "routes/web.php", text: `<?php\nuse Illuminate\\Support\\Facades\\Route;\nuse Illuminate\\Http\\Request;\nrequire_once __DIR__ . '/../app/Pinger.php';\n${extra}\nRoute::get('/x', function (Request $request) {\n    $h = $request->query('h');\n    return ${call};\n});\n` });
+const pingerPhp = (src: string): F => ({ path: "app/Pinger.php", text: `<?php\n${src}\n` });
+test("W11G-16: PHP: a class or function called in another case is followed (it was silent)", () => {
+  const cls = `class Pinger {\n  public function __construct($h) { system("ping " . $h); }\n}`;
+  const fn = `function run_ping($h) { system("ping " . $h); return 1; }`;
+  for (const call of ["(new pinger($h))", "(new PINGER($h))", "(new Pinger($h))"]) assert.deepEqual(at(mapFiles([comp(PSR4), phpRoute(call), pingerPhp(cls)])), HIT, call);
+  for (const call of ["Run_Ping($h)", "RUN_PING($h)", "run_ping($h)"]) assert.deepEqual(at(mapFiles([comp(PSR4), phpRoute(call), pingerPhp(fn)])), HIT, call);
+  // the same file: a function and a class of the route file
+  assert.deepEqual(at(mapFiles([comp(PSR4), phpRoute("Run_Ping($h)", fn), pingerPhp("")])), HIT, "same-file function");
+  assert.deepEqual(at(mapFiles([comp(PSR4), phpRoute("(new pinger($h))", cls), pingerPhp("")])), HIT, "same-file class");
+  // a constructor written `__CONSTRUCT` and a base named in another case
+  assert.deepEqual(at(mapFiles([comp(PSR4), phpRoute("(new Pinger($h))"), pingerPhp(`class Base {\n  public function __CONSTRUCT($h) { system("ping " . $h); }\n}\nclass Pinger extends base {}`)])), HIT, "base in another case");
+  // quiet twins: no input
+  assert.deepEqual(at(mapFiles([comp(PSR4), phpRoute("(new pinger('x'))"), pingerPhp(cls)])), QUIET);
+  assert.deepEqual(at(mapFiles([comp(PSR4), phpRoute("Run_Ping('x')"), pingerPhp(fn)])), QUIET);
+});

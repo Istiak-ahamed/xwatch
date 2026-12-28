@@ -1312,6 +1312,15 @@ function jsArrowAt(m: string, ix: HelperIndex, close: number): number {
   return lim < m.length ? -2 : -1;
 }
 
+/** W11G (list item 16): PHP function, method and class names ignore case (`new pinger($h)` for `class Pinger`,
+ *  `Run_Ping($h)` for `function run_ping`, `Pinger::RUN($h)`): every key is folded, so each case variant of a name lands
+ *  in the same list and every lookup (same file, across files, definesName, a base class) finds it. Was silent. */
+class FoldMap<V> extends Map<string, V> {
+  override get(k: string) { return super.get(k.toLowerCase()); }
+  override has(k: string) { return super.has(k.toLowerCase()); }
+  override set(k: string, v: V) { return super.set(k.toLowerCase(), v); }
+}
+
 function indexOf(file: HelperFile, lang: SinkLang): HelperIndex | null {
   if (file.code.length !== file.masked.length || file.masked.length > 4 * MAX_HANDLER_BYTES) return null;
   let per = helperIndex.get(file);
@@ -1319,7 +1328,7 @@ function indexOf(file: HelperFile, lang: SinkLang): HelperIndex | null {
   let ix = per.get(lang);
   if (ix) return ix;
   const m = file.masked;
-  ix = { byName: new Map(), table: bracketTable(m) };
+  ix = { byName: lang === "php" ? new FoldMap() : new Map(), table: bracketTable(m) };
   for (const d of m.matchAll(DEFS[lang])) {
     const indented = lang === "python" || lang === "ruby";
     const name = indented ? d[2] : (d[1] ?? d[2]);
@@ -1971,7 +1980,7 @@ function classIndex(f: HelperFile, lang?: SinkLang): ClassIx {
   let ci = classIxCache.get(f);
   if (ci) return ci;
   const m = f.masked;
-  ci = { values: new Set(), classes: new Map(), types: new Set() };
+  ci = { values: new Set(), classes: lang === "php" ? new FoldMap() : new Map(), types: new Set() }; // W11G item 16
   for (const v of m.matchAll(CI_VALUE)) ci.values.add(v[1] ?? v[2] ?? v[3]);
   for (const c of m.matchAll(lang === "php" ? CI_CLASS_PHP : CI_CLASS)) if (!ci.classes.has(c[2])) ci.classes.set(c[2], { pos: c.index!, afterName: c.index! + 5 + c[1].length + c[2].length });
   for (const t of m.matchAll(CI_TYPE)) ci.types.add(t[1]);
