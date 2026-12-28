@@ -203,7 +203,7 @@ async function toScc(all: readonly ExportFinding[], a: ExportArgs, o: UploadOpti
   if (blocked) { r.closeNote = blocked; return r; }
 
   const current = new Set(items.map((x) => x.name));
-  const filter = `state="ACTIVE" AND source_properties.repo="${o.repoId}" AND source_properties.run="${o.run}"`;
+  const filter = `state="ACTIVE" AND source_properties.repo="${o.repoId.replace(/["\\]/g, "\\$&")}" AND source_properties.run="${o.run}"`; // escaped: review PR #50 LOW 6
   const prefix = `${scc.source}/findings/`;
   let page: string | undefined, pages = 0;
   const vanished: string[] = [];
