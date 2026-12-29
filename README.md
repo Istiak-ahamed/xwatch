@@ -366,7 +366,7 @@ same name never hides a value. Library imports are not followed. Not followed ac
 same-package classes, Rust modules and method calls on an instance created in the handler
 (`repo = new Repo(); repo.find(id)`).
 
-Known gaps (0.2.11):
+Known gaps (0.2.12):
 - **PHP names in another case.** PHP matches class, function and method names in any case; XWatch matches them
   exactly, so `new pinger($h)`, `Run_Ping($h)` or `PINGER::Run($h)` for a `class Pinger` / `function run_ping` is
   not followed.

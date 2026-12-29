@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.12 (29 December 2026)
 
 - `xwatch login` (W13Y-2a): links this terminal's sign-in approval to your Xtarwall console account with the device flow, and stores nothing on this machine. POSTs only
   `{"product":"xwatch"}`, prints the sign-in page and the code to type there (never a link carrying the code), polls
