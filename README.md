@@ -538,10 +538,10 @@ xwatch scan [--repo dir] [--base ref|auto] [--sarif file] [--comment file] [--js
   output files must be written outside it. Output files
   are written atomically and never through a symlink.
 
-`xwatch login` signs this terminal in to the Xtarwall console with a device code. It prints the sign-in page and a
+`xwatch login` links this terminal's sign-in approval to your Xtarwall console account in the browser, with a device code. Nothing is stored on this machine. It prints the sign-in page and a
 short code to type there (never a link that carries the code), waits while you approve it in the browser, then prints
 the console's notice and the Privacy Policy link. It sends only the product name: no email, git config, host name, user
-name or anything else about your machine, and it stores nothing on disk. Exit codes: `0` signed in, `1` not signed in
+name or anything else about your machine, and it stores nothing on disk. Exit codes: `0` approved and linked, `1` not linked
 (sign-in not open yet, the code expired or was not valid, too many tries), `2` off-line, error or bad arguments.
 
 As an A2A agent, for another agent or a CI job:

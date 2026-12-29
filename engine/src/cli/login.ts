@@ -1,5 +1,5 @@
 /**
- * `xwatch login`: sign this terminal in to the Xtarwall console with the device flow (RFC 8628 style).
+ * `xwatch login`: link this terminal's sign-in approval to the Xtarwall console account with the device flow, storing nothing on this machine (RFC 8628 style).
  *
  *   1. POST <console>/api/leads/device/start with {"product":"xwatch"} and nothing else: no email, no git config, no
  *      hostname, no user name, no MAC address, no install id. Nothing about this machine is read or sent.
@@ -16,7 +16,7 @@
  * Exit codes: 0 signed in · 1 not signed in (not open yet, expired, unknown code, too many tries) · 2 error, off-line or bad arguments.
  */
 
-export const LOGIN_USAGE = "usage: xwatch login   (signs this terminal in to the Xtarwall console; sends only the product name)";
+export const LOGIN_USAGE = "usage: xwatch login   (links this terminal's sign-in approval to the console account in the browser; stores nothing on this machine; sends only the product name)";
 export const DEFAULT_CONSOLE_URL = "https://console.xtarwall.com";
 const DEFAULT_PRIVACY = "https://xtarwall.com/privacy/";
 const PRODUCT = "xwatch";

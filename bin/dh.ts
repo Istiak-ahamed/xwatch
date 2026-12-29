@@ -21,7 +21,7 @@
  *                       Steps to add XDefend (free, open-source in-app guard) to this app in observe mode.
  *                       Local only: changes no file, makes no network call.
  *
- *   xwatch login        Sign this terminal in to the Xtarwall console (device flow): prints a page and a code to type
+ *   xwatch login        Link this terminal's sign-in approval to the console account (device flow): prints a page and a code to type
  *                       there; sends only the product name, never anything about this machine; stores nothing.
  *
  *   xwatch --version | -v
