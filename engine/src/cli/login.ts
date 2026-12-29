@@ -3,8 +3,9 @@
  *
  *   1. POST <console>/api/leads/device/start with {"product":"xwatch"} and nothing else: no email, no git config, no
  *      hostname, no user name, no MAC address, no install id. Nothing about this machine is read or sent.
- *   2. Print the sign-in page (verification_uri) and the short code. Never a link that carries the code: a one-click link
- *      makes a phished approval easy, so the code is always typed by hand on the page.
+ *   2. Print the sign-in page, always <console>/auth/device (the console's verification_uri is ignored), and the short
+ *      code. Never a link that carries the code: a one-click link makes a phished approval easy, so the code is always
+ *      typed by hand on the page.
  *   3. POST <console>/api/leads/device/poll with {"device_code": ...} every `interval` seconds (5 more after each
  *      slow_down) until the console says approved, the code expires or is unknown.
  *   4. Print the console's notice and Privacy Policy link. Nothing is written to disk: the device code lives in memory only.
@@ -26,14 +27,16 @@ const USER_CODE_RE = /^[A-Z]{4}-[A-Z]{4}$/;
 const DEVICE_CODE_RE = /^[A-Za-z0-9_-]{20,128}$/;
 const REQUEST_TIMEOUT_MS = 15_000;
 const MAX_BODY = 64 * 1024;
+/** One fixed user-agent in every port: never the runtime or its version. */
+const USER_AGENT = "xtarwall-login/1";
 
 export interface LoginIo { stdout: (s: string) => void; stderr: (s: string) => void }
-type FetchLike = (url: string, init: { method: string; headers: Record<string, string>; body: string; signal?: AbortSignal; redirect?: "error" }) => Promise<{ status: number; text: () => Promise<string> }>;
+type FetchLike = (url: string, init: { method: string; headers: Record<string, string>; body: string; signal?: AbortSignal; redirect?: "error" }) => Promise<{ status: number; body: ReadableStream<Uint8Array> | null }>;
 export interface LoginSeams { fetch?: FetchLike; sleep?: (ms: number) => Promise<void>; now?: () => number }
 
 /** Strip terminal control and bidi characters a console answer could carry, and cap the length. */
 export function clean(v: unknown, max = 200): string {
-  return typeof v === "string" ? v.replace(/[\u0000-\u001f\u007f-\u009f‎‏‪-‮⁦-⁩]/g, "").slice(0, max) : "";
+  return typeof v === "string" ? v.replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff]/g, "").slice(0, max) : "";
 }
 
 /** The console origin from the environment: https, or plain http on loopback only; never a user name or password. */
@@ -47,16 +50,25 @@ export function consoleOrigin(env: { [k: string]: string | undefined }): string 
   return u.origin;
 }
 
-function pageToShow(origin: string, uri: unknown, userCode: string): string {
-  const plain = `${origin}/auth/device`;
-  if (typeof uri !== "string") return plain;
-  let u: URL;
-  try { u = new URL(uri); } catch { return plain; }
-  // only a page on the configured console, with no query, fragment or code anywhere in it
-  if (u.origin !== origin || u.search || u.hash || u.username || u.password || uri.toUpperCase().includes(userCode)) return plain;
-  return clean(`${u.origin}${u.pathname}`, 300);
+/** Read at most MAX_BODY bytes of an answer, then cancel the rest: a hostile console cannot make us read more. */
+async function readCapped(body: ReadableStream<Uint8Array> | null): Promise<string> {
+  if (!body) return "";
+  const reader = body.getReader();
+  const buf = new Uint8Array(MAX_BODY);
+  let n = 0;
+  try {
+    while (n < MAX_BODY) {
+      const { done, value } = await reader.read();
+      if (done || !value) break;
+      const take = Math.min(value.byteLength, MAX_BODY - n);
+      buf.set(value.subarray(0, take), n);
+      n += take;
+    }
+  } finally {
+    reader.cancel().catch(() => { /* already closed */ });
+  }
+  return new TextDecoder().decode(buf.subarray(0, n));
 }
-
 function privacyLink(v: unknown): string {
   try { const u = new URL(String(v)); if (u.protocol === "https:" && !u.username && !u.password) return clean(u.href, 300); } catch { /* fall through */ }
   return DEFAULT_PRIVACY;
@@ -79,8 +91,8 @@ export async function runLogin(args: string[], env: { [k: string]: string | unde
   const now = seams.now ?? (() => Date.now());
 
   const post = async (path: string, body: unknown): Promise<Answer> => {
-    const res = await doFetch(`${origin}${path}`, { method: "POST", headers: { "content-type": "application/json", accept: "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS), redirect: "error" });
-    const text = (await res.text()).slice(0, MAX_BODY);
+    const res = await doFetch(`${origin}${path}`, { method: "POST", headers: { "content-type": "application/json", accept: "application/json", "accept-encoding": "identity", "user-agent": USER_AGENT }, body: JSON.stringify(body), signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS), redirect: "error" });
+    const text = await readCapped(res.body);
     let parsed: unknown = null;
     try { parsed = JSON.parse(text); } catch { parsed = null; }
     return { status: res.status, body: parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as Record<string, unknown> : {} };
@@ -104,7 +116,7 @@ export async function runLogin(args: string[], env: { [k: string]: string | unde
   const deadline = now() + ttl * 1000;
 
   io.stdout(`Sign in ${NAME} to Xtarwall. Only the product name was sent; nothing about this machine.\n`
-    + `Open this page in your browser and sign in to the console:\n  ${pageToShow(origin, start.body.verification_uri, userCode)}\n`
+    + `Open this page in your browser and sign in to the console:\n  ${origin}/auth/device\n`
     + `Then type this code: ${userCode}\n`
     + `The code works for ${Math.max(1, Math.round(ttl / 60))} minute(s). Never type a code someone else sent you.\n`
     + noticeLine(start.body)
@@ -119,7 +131,7 @@ export async function runLogin(args: string[], env: { [k: string]: string | unde
     const st = r.body.status;
     if (r.status === 200 && st === "approved") {
       const who = clean(r.body.email, 254) || clean(r.body.login, 100) || "your console account";
-      io.stdout(`Signed in as ${who} for ${NAME}. Nothing was stored on this machine.\n` + noticeLine(r.body));
+      io.stdout(`Approved: ${who} is now linked to ${NAME} in the console. Nothing was stored on this machine.\n` + noticeLine(r.body));
       return 0;
     }
     if (r.status === 200 && st === "pending") { misses = 0; continue; }

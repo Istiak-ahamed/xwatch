@@ -106,6 +106,8 @@ if (cmd === "mcp") {
   });
 } else if (cmd === "login") {
   const { runLogin } = await import("../engine/src/cli/login.ts");
+  // Ctrl+C: the same line and exit code as the Python port (nothing is ever stored, so there is nothing to undo)
+  process.once("SIGINT", () => { process.stderr.write("xwatch login: stopped. Nothing was stored.\n"); process.exit(1); });
   process.exitCode = await runLogin(process.argv.slice(3), process.env, {
     stdout: (s) => { process.stdout.write(s); },
     stderr: (s) => { process.stderr.write(s); },
