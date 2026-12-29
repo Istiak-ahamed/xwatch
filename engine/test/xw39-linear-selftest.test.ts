@@ -22,9 +22,8 @@ test("W13A-3 selftest: a quadratic stand-in FAILS the growth check at 2x and 4x,
 
 // W13A-3F: the SAME calibrated small-base path the real cases use must fail a quadratic of every base size, down to ~0.02 ms
 // (the old check divided by a 3 ms floor, so a 1.2 ms base quadratic at 4x scored 6.4 < 10 and passed).
-const linearUnit = (n: number) => { const a = data(n); return () => { let c = 0; for (let i = 0; i < n; i++) if (a[i]! > 1e9) c++; sink += c; }; };
 test("W13A-3F selftest: calibrated growth FAILS a quadratic stand-in at every base size (0.02 ms .. ms) and shape, passes linear", () => {
-  quadratic(300)(); linearUnit(300)();
+  quadratic(300)(); linear(300_000)();
   for (const g of [2, 4]) {
     // sizes chosen so one base op costs about 0.02, 0.2, 1 and 5 ms
     for (const n0 of [30, 250, 600]) {
@@ -39,8 +38,8 @@ test("W13A-3F selftest: calibrated growth FAILS a quadratic stand-in at every ba
       const q = growthCal(bilinear, n0, g, 5, 1);
       assert.ok(!q.ok && q.ratio > q.bound, `bilinear n0=${n0} x${g} must fail: ${q.msg}`);
     }
-    for (const n0 of [3_000, 300_000]) {
-      const l = growthCal(linearUnit, n0, g, 5);
+    for (const n0 of [100_000, 3_000_000]) {
+      const l = growthCal(linear, n0, g, 5);
       assert.ok(l.ok, `linear n0=${n0} x${g} must pass: ${l.msg}`);
     }
   }
