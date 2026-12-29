@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- `xwatch login` (W13Y-2a): signs this terminal in to the Xtarwall console with the device flow. POSTs only
+- `xwatch login` (W13Y-2a): links this terminal's sign-in approval to your Xtarwall console account with the device flow, and stores nothing on this machine. POSTs only
   `{"product":"xwatch"}`, prints the sign-in page and the code to type there (never a link carrying the code), polls
   every interval (5 s more after each slow_down) until approved, expired or unknown, then prints the console's notice and
   Privacy Policy link. Reads no machine identity and stores nothing. Off-line, and a console where sign-in is not open
