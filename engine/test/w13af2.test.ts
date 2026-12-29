@@ -75,7 +75,8 @@ test("W13A-F2 A9: 4 handlers x 40,000 constant-argument case-only calls against 
   const p = spawnSync(process.execPath, ["--experimental-strip-types", "--input-type=module", "-e", child], { encoding: "utf8", timeout: 20_000 });
   assert.equal(p.signal, null, `the scan did not finish in 20 s (${Date.now() - t0} ms): a hang`);
   assert.equal(p.status, 0, p.stderr);
-  // the variant never reads the request and the argument is a constant: quiet (the W11G-3 twin), and never more work
-  // than one read of the file
-  assert.deepEqual(JSON.parse(p.stdout.trim().split("\n").pop()!), { k: 0, s: [] });
+  // W13A-F4: every case-only call is listed (no proof read of the file at all); the scan stays fast
+  const o = JSON.parse(p.stdout.trim().split("\n").pop()!);
+  assert.equal(o.k, 0);
+  assert.ok(o.s.length > 0 && o.s.every((x: string) => x.endsWith(":calls_unread")), JSON.stringify(o.s));
 });

@@ -1,4 +1,5 @@
 /**
+ * W13A-F4: the quiet exception is gone (every case-only call is listed); the A12 / A14 listings below still hold.
  * W13A-F3 (AUTO-SEC-W13A A12-A14): the PHP case-only exception is strict. A case-only call stays quiet only when the walk
  * saw the whole required / included pool (A12), and the file that declares the variant is fully read, reads no request
  * and reaches no other project code (A14). Each "listed" assertion below failed (was quiet) on 15b5e74.
@@ -65,12 +66,12 @@ test("W13A-F3 A14: a variant file that reaches other project code (method, new, 
   assert.deepEqual(v("class Pinger {\n  use Pings;\n  public function __construct($h) { $this->h = strlen($h); }\n}", "(new pinger('x'))", REQ), LISTED);
 });
 
-test("W13A-F3 A14: quiet twins stay quiet (built-ins only, same-file helpers and methods, library base class)", () => {
+test("W13A-F4: the former quiet twins are listed (built-ins only, same-file helpers and methods, library base class): no case-only call is proved safe", () => {
   const v = (body: string, call = "RUN_PING('x')") => map([comp, route(RQH, call), php("lib/h.php", body)]);
-  assert.deepEqual(v(`function run_ping($h) { system("ping " . $h); }`), QUIET);
-  assert.deepEqual(v("function run_ping($a) { return inner($a); }\nfunction inner($a) { return strlen(trim($a)); }"), QUIET);
-  assert.deepEqual(v("class Pinger {\n  public function __construct($h) { $this->h = $this->norm($h); }\n  private function norm($h) { return strtolower($h); }\n}", "(new pinger('x'))"), QUIET);
-  assert.deepEqual(v("class Pinger extends \\Exception {\n  public function __construct($h) { parent::__construct(strlen($h)); }\n}", "(new pinger('x'))"), QUIET);
+  assert.deepEqual(v(`function run_ping($h) { system("ping " . $h); }`), LISTED);
+  assert.deepEqual(v("function run_ping($a) { return inner($a); }\nfunction inner($a) { return strlen(trim($a)); }"), LISTED);
+  assert.deepEqual(v("class Pinger {\n  public function __construct($h) { $this->h = $this->norm($h); }\n  private function norm($h) { return strtolower($h); }\n}", "(new pinger('x'))"), LISTED);
+  assert.deepEqual(v("class Pinger extends \\Exception {\n  public function __construct($h) { parent::__construct(strlen($h)); }\n}", "(new pinger('x'))"), LISTED);
 });
 
 test("W13A-F3 A14: a method the file declares, called on another receiver (variable class, property chain, global), is listed", () => {

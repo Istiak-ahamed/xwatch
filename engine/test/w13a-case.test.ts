@@ -51,9 +51,9 @@ test("W13A-2 list 56: RUN_PING() next to a required `function run_ping` is liste
   assert.deepEqual(at(mapFiles([comp, route2(RQH, "Run_Ping()", "namespace App;\n"), php("lib/h.php", "App", FG)])), LISTED);
   assert.deepEqual(at(mapFiles([comp, route2(RQH, "Run_Ping($h)", "namespace App;\n"), php("lib/h.php", "App", FB)])), LISTED);
 });
-test("W13A-2 list 56: a case-only name with a CONSTANT argument stays quiet (W11G-3 twin); exact case is still followed", () => {
-  assert.deepEqual(at(mapFiles([comp, route2(RQH, "RUN_PING('x')"), php("lib/h.php", "", FB)])), QUIET);
-  assert.deepEqual(at(mapFiles([comp, route("use App\\Pinger;", "(new pinger('x'))"), php("app/Pinger.php", "App", B)])), QUIET);
+test("W13A-2 list 56 / W13A-F4: a case-only name with a CONSTANT argument is listed (the W11G-3 twin too); exact case is still followed", () => {
+  assert.deepEqual(at(mapFiles([comp, route2(RQH, "RUN_PING('x')"), php("lib/h.php", "", FB)])), LISTED);
+  assert.deepEqual(at(mapFiles([comp, route("use App\\Pinger;", "(new pinger('x'))"), php("app/Pinger.php", "App", B)])), LISTED);
   assert.deepEqual(at(mapFiles([comp, route2(RQH, "run_ping()"), php("lib/h.php", "", FG)])), HIT);
 });
 test("W13A-2 (AUTO-SEC-W13A 2): in a file of several namespaces a name matching a `use` only in another case is listed for a zero-arg call", () => {

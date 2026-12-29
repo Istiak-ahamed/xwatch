@@ -4,22 +4,19 @@
 
 - PHP: a name written in another case than its `use` or than the declaration in a required / included file (PHP names
   are case-insensitive: `RUN_PING()` next to `function run_ping`, `new pinger()` next to `class Pinger`) is listed
-  (calls_unread) for a zero-argument call and when its arguments carry input, never quiet (XWATCH list 56, item 52).
-  A constant argument stays quiet only when the declaration found in another case is proved not to read the request
-  (one that reads `$_GET` itself is listed). Same-file names, method names (`Pinger::RUN()`), traits, enums and a name
+  (calls_unread) whatever its arguments, never quiet (XWATCH list 56, item 52): no, constant or input-carrying
+  arguments alike. XWatch does not try to prove such a call safe, so the W11G-3 twin (`RUN_PING('x')` next to a
+  `function run_ping($h)` that only uses its argument, or `new Pinger('x')` under `use Lib\PINGER;`) is now LISTED
+  where it was quiet. Same-file names, method names (`Pinger::RUN()`), traits, enums and a name
   whose only exact match is of the other kind (`new pinger()` next to `function pinger` and `class Pinger`) are covered
   too. Names are never folded to follow a target, and past the work budget the call is over_budget as before. The
   case-only search runs on its own budget, so a large required pool never makes a later exact helper quiet.
   A case-only search that cannot see the whole required / included pool (deeper than 6 levels, past 256 files or its
   budget), or a `use`d class file that cannot be placed or read, proves nothing: the call is listed, even with no or
   constant arguments. Project functions with a PHP-owned prefix (`mb_run_ping`) and, in a namespaced file, exact
-  built-in names are searched too. The pool is read once per file and each declaration file's answer is cached, so
-  thousands of such calls into one large file no longer slow the scan to a crawl.
-  The quiet exception is strict: a missing, skipped or too-large file anywhere in the required / included pool, or a
-  require that cannot be placed, also proves nothing (listed), and a constant argument stays quiet only when the file
-  declaring the variant reads no request AND reaches no other project code (no include / require, no call to a project
-  function or to a method it does not declare, no dynamic call or callback built-in, no `new`, base class or trait from
-  elsewhere). Each file's lower-cased declarations are indexed once per scan.
+  built-in names are searched too. A missing, skipped or too-large file anywhere in the required / included pool, or a
+  require that cannot be placed, also proves nothing (listed). The pool is walked once per file and each file's
+  lower-cased declarations are indexed once per scan, so thousands of such calls into one large file stay fast.
 - Python: an `__init__` that calls `super().__init__(...)` (or `super(C, self).__init__(...)`) runs the base's constructor,
   in the same file or another project file; `__new__` and a dataclass's `__post_init__` run on construction like
   `__init__` (XWATCH list 56, review LOWs, quiet before). The call is followed, and also listed when it carries input

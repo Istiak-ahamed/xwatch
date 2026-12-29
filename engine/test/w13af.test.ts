@@ -62,11 +62,11 @@ test("W13A-F A5: same-file and method-name case variants are listed (were quiet)
   assert.deepEqual(at(mapFiles([comp, route("", "run_ping()", FG("run_ping"))])), HIT);
 });
 
-test("W13A-F A4: a case-only call with a constant argument is listed when the found declaration reads the request", () => {
+test("W13A-F A4 / W13A-F4: a case-only call with a constant argument is always listed (the W11G-3 twin too)", () => {
   assert.deepEqual(at(mapFiles([comp, route(RQH, "RUN_PING('x')"), php("lib/h.php", "", FA("run_ping"))])), LISTED);
   assert.deepEqual(at(mapFiles([comp, route("use App\\Pinger;", "(new pinger('x'))"), php("app/Pinger.php", "App", GA)])), LISTED);
-  // the W11G-3 twin: a helper that only uses its argument stays quiet with a constant argument
-  assert.deepEqual(at(mapFiles([comp, route(RQH, "RUN_PING('x')"), php("lib/h.php", "", FB("run_ping"))])), QUIET);
+  // W13A-F4: the W11G-3 twin (a helper that only uses its argument) is listed too: no proof keeps a case-only call quiet
+  assert.deepEqual(at(mapFiles([comp, route(RQH, "RUN_PING('x')"), php("lib/h.php", "", FB("run_ping"))])), LISTED);
   assert.deepEqual(at(mapFiles([comp, route(RQH, "run_ping('x')"), php("lib/h.php", "", FA("run_ping"))])), HIT);
 });
 
