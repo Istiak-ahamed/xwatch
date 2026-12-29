@@ -13,7 +13,7 @@ import type { SkippedFile } from "../src/mapper/files.ts";
 import { pyManifestSpecs } from "../src/mapper/xfile.ts";
 import { readPyManifests } from "../src/mapper/lang/python/manifest.ts";
 import { definedNames } from "../src/mapper/builtins.ts";
-import { growth } from "./helpers/linear.ts";
+import { growthCal } from "./helpers/linear.ts";
 
 type F = { path: string; text: string };
 const at = (r: MapResult, path = "/x") => ({
@@ -41,7 +41,7 @@ test("XW39C-H1: 512 KiB requirements.txt / setup.cfg lines of `#` runs ending in
       ["readPyManifests blank run", (n) => { const t = " ".repeat(n) + end; return () => readPyManifests([{ path: "requirements.txt", text: t }]); }],
     ];
     for (const [name, mk] of checks) {
-      const g = growth(mk(KIB512), mk(4 * KIB512), 4);
+      const g = growthCal(mk, KIB512, 4);
       assert.ok(g.ok, `${name} ${JSON.stringify(end)}: ${g.msg}`);
     }
   }
@@ -147,7 +147,7 @@ test("XW39C-M3: a forged composer.lock / composer.json with many prefixes and a 
   run(1000, 100, "lock")(); // warm-up
   for (const where of ["lock", "json", "deep"] as const) {
     // keys and uses doubled together: linear is x2, bilinear (keys x uses) is x4; bound is 3
-    const g = growth(run(25_000, 1_000, where), run(50_000, 2_000, where), 2);
+    const g = growthCal((n) => run(n, n / 25, where), 25_000, 2);
     assert.ok(g.ok, `${where}: keys x uses doubled together: ${g.msg}`);
   }
 });
@@ -165,9 +165,9 @@ test("XW39C-M3: lock evidence still works (a locked vendor base is quiet; a proj
 test("XW39C-LOW: definedNames counts `for <names> in` targets and def / function parameters; linear", () => {
   const d = definedNames("for str in (os.system,):\n    pass\nfor (a, int) in x: pass\ndef f(len, *repr, **print): pass\n[abs for abs in y]\n");
   for (const n of ["str", "a", "int", "len", "repr", "print", "abs"]) assert.ok(d.has(n), n);
-  const g1 = growth(() => definedNames("for ".repeat(100_000)), () => definedNames("for ".repeat(400_000)), 4);
+  const g1 = growthCal((n) => { const t = "for ".repeat(n); return () => definedNames(t); }, 100_000, 4);
   assert.ok(g1.ok, `for x 100k -> 400k: ${g1.msg}`);
-  const g2 = growth(() => definedNames("def f(" + "a,".repeat(200_000)), () => definedNames("def f(" + "a,".repeat(800_000)), 4);
+  const g2 = growthCal((n) => { const t = "def f(" + "a,".repeat(n); return () => definedNames(t); }, 200_000, 4);
   assert.ok(g2.ok, `def params 400 KB -> 1.6 MB: ${g2.msg}`);
 });
 
@@ -188,6 +188,6 @@ test("XW39C-16: a PHP group `use` with a long prefix and many items stays linear
     return [{ path: "composer.json", text: '{"autoload":{"psr-4":{"App\\\\":"src/"}}}' },
       { path: "src/X.php", text: `<?php\nnamespace App;\nuse ${pre}\\{${items}};\nclass X extends Controller { public function x() { system($_GET["h"]); } }\n` }];
   };
-  const g = growth(() => mapFiles(php(64_000)), () => mapFiles(php(256_000)), 4);
+  const g = growthCal((n) => { const f = php(n); return () => mapFiles(f); }, 64_000, 4);
   assert.ok(g.ok, `64k -> 256k: ${g.msg}`);
 });

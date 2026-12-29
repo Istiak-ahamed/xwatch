@@ -17,12 +17,15 @@ export function medians(a: () => void, b: () => void, runs = 7): [number, number
   return [median(ta), median(tb)];
 }
 
-/** Floor (ms) under which a base time is timer noise: the ratio is then taken against the floor, which only makes it smaller
- *  for a grown run that is itself fast; a quadratic grown run is slow and still exceeds the bound. */
-export const FLOOR_MS = 3;
+/** A base run under this is timer noise: the check FAILS (it never divides by a floor), so every ratio is measured on a base
+ *  that is large enough for a quadratic grown run to be unmistakable (ratio ~ grow^2 whatever the machine). */
+export const MIN_BASE_MS = 10;
+/** Calibration never repeats a workload more than this many times (time cap). */
+export const MAX_REPS = 20_000;
 
-/** Growth ratio b/a (a floored). `grow` is the size factor between the workloads. Bound: strictly below the midpoint of
- *  linear (grow) and quadratic (grow^2), so a quadratic path fails and a linear one has a wide margin. */
+/** Growth ratio mb/ma, no floor. `grow` is the size factor between the workloads. Bound: strictly below the midpoint of
+ *  linear (grow) and quadratic (grow^2), so a quadratic path fails and a linear one has a wide margin. A base median under
+ *  MIN_BASE_MS is itself a failure (the workload was too small to prove anything). */
 export function growth(a: () => void, b: () => void, grow: number, runs = 7, attempts = 3) {
   const bound = (grow + grow * grow) / 2;
   let best: { ma: number; mb: number; ratio: number } | undefined;
@@ -31,10 +34,32 @@ export function growth(a: () => void, b: () => void, grow: number, runs = 7, att
   // selftest proves that). So attempts never lets a quadratic change through; they only absorb a one-sided load spike.
   for (let i = 0; i < attempts; i++) {
     const [ma, mb] = medians(a, b, runs);
-    const ratio = mb / Math.max(ma, FLOOR_MS);
+    const ratio = mb / Math.max(ma, 1e-6);
     if (!best || ratio < best.ratio) best = { ma, mb, ratio };
-    if (ratio < bound) break;
+    if (ratio < bound && ma >= MIN_BASE_MS) break;
   }
   const { ma, mb, ratio } = best!;
-  return { ma, mb, ratio, bound, ok: ratio < bound, msg: `${ma.toFixed(1)} -> ${mb.toFixed(1)} ms, ratio ${ratio.toFixed(2)} (linear ${grow}, quadratic ${grow * grow}, bound ${bound}, best of up to ${attempts} attempts)` };
+  const big = ma >= MIN_BASE_MS;
+  return { ma, mb, ratio, bound, ok: big && ratio < bound, msg: `${ma.toFixed(1)} -> ${mb.toFixed(1)} ms${big ? "" : ` (BASE UNDER ${MIN_BASE_MS} ms: workload too small to prove linearity)`}, ratio ${ratio.toFixed(2)} (linear ${grow}, quadratic ${grow * grow}, bound ${bound}, best of up to ${attempts} attempts)` };
+}
+
+/** Calibrated growth: `make(n)` builds the workload of size n. The base workload (size n0) is repeated k times inside the timed
+ *  function until one base run takes about 1.5 x MIN_BASE_MS; the grown workload (size n0 x grow) is repeated the SAME k times.
+ *  Repeating multiplies both sides by k, so linear stays at `grow` and quadratic at grow^2; the sizes stay the hostile ones. The
+ *  bound is unchanged. */
+export function growthCal(make: (n: number) => () => void, n0: number, grow: number, runs = 7, attempts = 3) {
+  const fa = make(n0), fb = make(n0 * grow);
+  fa(); fb(); // warm
+  let k = 1;
+  for (;;) {
+    const t: number[] = [];
+    for (let i = 0; i < 3; i++) { const t0 = now(); for (let j = 0; j < k; j++) fa(); t.push(now() - t0); }
+    const m = median(t);
+    if (m >= MIN_BASE_MS * 1.5 || k >= MAX_REPS) break;
+    k = Math.min(MAX_REPS, Math.max(k * 2, Math.ceil(k * MIN_BASE_MS * 2 / Math.max(m, 1e-3))));
+  }
+  const rep = (f: () => void) => () => { for (let j = 0; j < k; j++) f(); };
+  const g = growth(rep(fa), rep(fb), grow, runs, attempts);
+  if (process.env.XW_LINEAR_LOG) console.error(`[linear] n0=${n0} reps=${k} ${g.msg}`);
+  return { ...g, reps: k, msg: `reps=${k} (n0 ${n0}): ${g.msg}` };
 }

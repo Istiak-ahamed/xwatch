@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 import { mapFiles, type MapResult } from "../src/mapper/map.ts";
 import type { SkippedFile } from "../src/mapper/files.ts";
 import { MAX_XWORK, pyManifestSpecs } from "../src/mapper/xfile.ts";
-import { growth } from "./helpers/linear.ts";
+import { growthCal } from "./helpers/linear.ts";
 
 type F = { path: string; text: string };
 const at = (r: MapResult, path = "/x") => ({
@@ -52,12 +52,12 @@ test("XW39B-7: adversarial 1 MB pyproject / Pipfile / setup.py / setup.cfg manif
   ];
   pyRun(reqs("flask\n"), src); // warm-up (module compilation is not the scanner's time)
   for (const [path, build] of cases) {
-    const small = build(MB / 2), big = build(2 * MB), label = `${path} ${JSON.stringify(big.slice(0, 24))}`;
+    const big = build(2 * MB), label = `${path} ${JSON.stringify(big.slice(0, 24))}`;
     // the manifest scanner alone (the linker's whole read of this manifest), then end to end (for setup.py the end-to-end
     // path also lexes the file as Python source: still linear, so the same growth bound holds)
-    const gs = growth(() => pyManifestSpecs(path, small, () => {}), () => pyManifestSpecs(path, big, () => {}), 4);
+    const gs = growthCal((n) => { const t = build(n); return () => pyManifestSpecs(path, t, () => {}); }, MB / 2, 4);
     assert.ok(gs.ok, `scanner ${label}: ${gs.msg}`);
-    const ge = growth(() => pyRun([{ path, text: small }], src), () => pyRun([{ path, text: big }], src), 4, 5);
+    const ge = growthCal((n) => { const t = build(n); return () => pyRun([{ path, text: t }], src); }, MB / 2, 4, 5);
     assert.ok(ge.ok, `end to end ${label}: ${ge.msg}`);
     // mystery is not declared by any of them: the base is listed
     assert.deepEqual(pyRun([{ path, text: big }], src).skipped, ["calls_unread"], label);
@@ -221,7 +221,7 @@ test("XW39B-5: PHP `use` reading stays linear on a file of `use{}` with no `;`",
   const route = phpRoute("(new Pinger($h))->x");
   const run = (n: number) => { const big: F = { ...route, text: route.text + "\nuse{}".repeat(n) }; return () => { at(mapFiles([comp(PSR4), big, { path: "app/Pinger.php", text: "<?php\nclass Pinger extends Exception {\n}\n" }])); }; };
   at(mapFiles([comp(PSR4), phpRoute("1"), { path: "app/Pinger.php", text: "<?php\nclass Pinger {}\n" }])); // warm-up
-  const g = growth(run(22_500), run(90_000), 4);
+  const g = growthCal(run, 22_500, 4);
   assert.ok(g.ok, `use{} x22.5k -> x90k: ${g.msg}`);
 });
 
@@ -291,6 +291,6 @@ test("XW39B-8: many framework-typed names in a file past the cap stay fast (memo
     return () => { at(mapFiles([csproj, ...files, ctl("using Microsoft.Extensions.Logging;\n", many, `_l1.LogInformation("x")`)])); };
   };
   // names x4 over the same 3000 project files (linear 4, quadratic 16, bound 10)
-  const g = growth(run(500), run(2000), 4, 5);
+  const g = growthCal(run, 500, 4, 5);
   assert.ok(g.ok, `500 -> 2000 names: ${g.msg}`);
 });
