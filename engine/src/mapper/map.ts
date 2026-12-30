@@ -250,19 +250,30 @@ export function mapFiles(allFiles: RepoFile[], skipped: SkippedFile[] = [], list
   // its links resolved to (recorded on every link call, so a memoised follow still counts), for LocalCheckHit.files
   const pathOf = new WeakMap<HelperFile, string>();
   const linkedOf = new WeakMap<HelperFile, Set<string>>();
-  const filesFrom = (start: readonly string[], hfs: readonly (HelperFile | undefined)[]): string[] => {
-    const out = new Set(start.filter((p) => typeof p === "string" && p !== ""));
-    const todo = hfs.filter((h): h is HelperFile => !!h), seen = new Set<HelperFile>();
+  // closure of linked files per helper file, memoised (many routes share one handler file); the path index is built once
+  let byPathHf: Map<string, HelperFile[]> | null = null;
+  const closureMemo = new Map<HelperFile, ReadonlySet<string>>();
+  const closureOf = (root: HelperFile): ReadonlySet<string> => {
+    const hit = closureMemo.get(root);
+    if (hit) return hit;
+    if (!byPathHf) {
+      byPathHf = new Map();
+      for (const [k, v] of helperFiles) if (v) { const p = k.slice(k.indexOf(":") + 1); const l = byPathHf.get(p); if (l) l.push(v); else byPathHf.set(p, [v]); }
+    }
+    const out = new Set<string>(), todo = [root], seen = new Set<HelperFile>();
     while (todo.length) {
       const h = todo.pop()!;
       if (seen.has(h)) continue;
       seen.add(h);
       const own = pathOf.get(h); if (own) out.add(own);
-      for (const p of linkedOf.get(h) ?? []) {
-        out.add(p);
-        for (const [k, v] of helperFiles) if (v && k.slice(k.indexOf(":") + 1) === p && !seen.has(v)) todo.push(v);
-      }
+      for (const p of linkedOf.get(h) ?? []) { out.add(p); for (const v of byPathHf.get(p) ?? []) if (!seen.has(v)) todo.push(v); }
     }
+    closureMemo.set(root, out);
+    return out;
+  };
+  const filesFrom = (start: readonly string[], hfs: readonly (HelperFile | undefined)[]): string[] => {
+    const out = new Set(start.filter((p) => typeof p === "string" && p !== ""));
+    for (const h of hfs) if (h) for (const p of closureOf(h)) out.add(p);
     return [...out].sort();
   };
   // XWATCH-0.2.10 item 7 (XW38): handler files whose text could not be read again or prepared (the read or the pack's
