@@ -14,6 +14,21 @@ XWatch is a tool for authorized work. When you discover a vulnerability in a sys
 3. Give them reasonable time to fix it before any public disclosure.
 4. Do only what is needed to prove the finding; do not take or keep real user data.
 
+## Official sources
+Install XWatch from these addresses and nowhere else:
+
+| Where | Official address |
+|---|---|
+| npm | [`@xtarwall/xwatch`](https://www.npmjs.com/package/@xtarwall/xwatch) |
+| JSR | [`@xtarwall/xwatch`](https://jsr.io/@xtarwall/xwatch) |
+| Container image | [`ghcr.io/xtarwall/xwatch`](https://github.com/xtarwall/xwatch/pkgs/container/xwatch) |
+| Single executable files | [GitHub Releases](https://github.com/xtarwall/xwatch/releases) |
+| One-line installer | `https://xtarwall.com/install.sh`, shown at [xtarwall.com/watch](https://xtarwall.com/watch/); it downloads a release tag from the GitHub repository and checks its SHA-256 |
+| GitHub (also the GitHub Action) | [`github.com/xtarwall/xwatch`](https://github.com/xtarwall/xwatch) |
+
+XWatch is not published on PyPI, RubyGems, Packagist, Maven Central, NuGet or crates.io. The package named `xwatch` on
+PyPI is an unrelated project.
+
 ## Release artifacts
 - The container image's base is pinned by digest; its two Debian packages (git, ca-certificates) are not pinned to a
   version, because Debian removes superseded versions. A release is fixed by its image digest, which carries a GitHub
