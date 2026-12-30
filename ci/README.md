@@ -7,17 +7,19 @@ and fails the job only on a Confirmed finding (a proven exploit).
 | CI | File | Status |
 |---|---|---|
 | GitHub Actions | the XWatch Action (`uses: xtarwall/xwatch@…`, see the main README) | tested (runs on this repo's pull requests) |
-| GitLab CI | `gitlab/.gitlab-ci.yml` | setup shown for |
+| GitLab CI | `gitlab/.gitlab-ci.yml` | tested (gitlab.com SaaS runner, merge request pipeline, 30 Dec 2026, image 0.2.11) |
 | Bitbucket Pipelines | `bitbucket/bitbucket-pipelines.yml` | setup shown for |
 | Azure Pipelines | `azure-pipelines/azure-pipelines.yml` | setup shown for |
 | AWS CodeBuild / CodePipeline | `codebuild/buildspec.yml` | setup shown for |
 | Google Cloud Build | `cloudbuild/cloudbuild.yaml` | setup shown for |
 | Jenkins | `jenkins/Jenkinsfile` | setup shown for |
-| CircleCI | `circleci/config.yml` | setup shown for |
+| CircleCI | `circleci/config.yml` | tested (CircleCI cloud, machine ubuntu-2404, 30 Dec 2026, image 0.2.11) |
 
 "Setup shown for" means the file is checked against that CI's published schema where one exists (the
 `CI templates` workflow), and the image it runs is smoke-tested on every change, but the template itself has not yet
-run inside that CI. A row becomes "tested" only after it really ran there.
+run inside that CI. A row becomes "tested" only after it really ran there, copied as this folder gives it with only the
+digest filled in, on a private sample repo (GitLab and CircleCI on 30 Dec 2026: the scan ran, the ledger verified, the
+job passed).
 
 **Pin the image by digest.** Each template carries `ghcr.io/xtarwall/xwatch:0@sha256:REPLACE_WITH_RELEASE_DIGEST`.
 Replace it with the line printed by the release (the "XWatch image" job summary, and `xwatch-image-digest.txt` on the
