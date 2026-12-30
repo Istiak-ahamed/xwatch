@@ -29,6 +29,11 @@ Install XWatch from these addresses and nowhere else:
 XWatch is not published on PyPI, RubyGems, Packagist, Maven Central, NuGet or crates.io. The package named `xwatch` on
 PyPI is an unrelated project.
 
+## Starting XWatch in a project you do not trust
+Use the installed `xwatch` command, the container image, a single executable file or the Claude Code plugin. Do not use
+`npx` inside the project: it can run a package planted in the project's `node_modules`, a package from a registry named in
+its `.npmrc`, or a program planted in its `node_modules/.bin`. The README's Install section has the safe commands.
+
 ## Release artifacts
 - The container image's base is pinned by digest; its two Debian packages (git, ca-certificates) are not pinned to a
   version, because Debian removes superseded versions. A release is fixed by its image digest, which carries a GitHub

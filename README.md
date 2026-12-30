@@ -147,14 +147,22 @@ It prints the proven attacks and the false alarms, then `PASS` (or exits non-zer
 Requirements: Node.js 22.6 or newer and git 2.40 or newer.
 
 ```bash
-npx -y @xtarwall/xwatch mcp          # run it without installing
-npm install -g @xtarwall/xwatch      # or install the `xwatch` command
+npm install -g @xtarwall/xwatch      # installs the `xwatch` command (run it again to update)
 xwatch --help
+```
+
+**Do not start XWatch with `npx` inside a project you did not write.** `npx` uses the project's own `node_modules` first,
+follows the registry named in its `.npmrc` and puts its `node_modules/.bin` on the PATH, so a hostile project can get its
+own code run in place of XWatch. The installed `xwatch` command uses none of these, and `npm install -g` ignores the
+project's `.npmrc`. To try XWatch without installing it, run `npx` from your home folder and name the project:
+
+```bash
+cd ~ && npx -y @xtarwall/xwatch check --repo /path/to/project
 ```
 
 Or use the one-line installer shown at https://xtarwall.com/watch/.
 
-Also on JSR: [jsr.io/@xtarwall/xwatch](https://jsr.io/@xtarwall/xwatch) (same code; the `npx` line above stays the main path).
+Also on JSR: [jsr.io/@xtarwall/xwatch](https://jsr.io/@xtarwall/xwatch) (same code; the `npm` line above stays the main path).
 
 From a clone of this repository: run `npm install` once, then `node --experimental-strip-types bin/dh.ts mcp`
 (TypeScript runs through Node's type stripping). `npm run build` writes the compiled JavaScript to `dist/`.
@@ -162,7 +170,7 @@ From a clone of this repository: run `npm install` once, then `node --experiment
 Add it to your coding agent, for example Claude Code (Codex, Cursor and other MCP clients are in [Add it to your coding agent](#add-it-to-your-coding-agent) below):
 
 ```bash
-claude mcp add xwatch --scope user -e DH_MCP_ALLOWED_ROOTS="$HOME/code" -- npx -y @xtarwall/xwatch mcp
+claude mcp add xwatch --scope user -e DH_MCP_ALLOWED_ROOTS="$HOME/code" -- xwatch mcp
 ```
 
 ### Official sources
@@ -397,10 +405,11 @@ Known gaps (0.2.13):
 
 ## Add it to your coding agent
 
-Every agent runs the same command, `xwatch mcp` (or `npx -y @xtarwall/xwatch mcp` without a global install).
+Every agent runs the same command, `xwatch mcp`. Install it first: `npm install -g @xtarwall/xwatch` (the Claude Code
+plugin needs no install). An agent starts it in the folder you have open, so do not use `npx` here ([why](#install)).
 `DH_MCP_ALLOWED_ROOTS` limits which folders may be scanned; set it to where your code lives.
 
-Claude Code, as a plugin (scans only the project you have open):
+Claude Code, as a plugin (scans only the project you have open; the server is a file inside the plugin):
 
 ```bash
 claude plugin marketplace add xtarwall/xwatch
@@ -410,13 +419,13 @@ claude plugin install xwatch@xtarwall
 Claude Code, as a plain MCP server (you choose the folders):
 
 ```bash
-claude mcp add xwatch --scope user -e DH_MCP_ALLOWED_ROOTS="$HOME/code" -- npx -y @xtarwall/xwatch mcp
+claude mcp add xwatch --scope user -e DH_MCP_ALLOWED_ROOTS="$HOME/code" -- xwatch mcp
 ```
 
 Codex:
 
 ```bash
-codex mcp add xwatch --env DH_MCP_ALLOWED_ROOTS="$HOME/code" -- npx -y @xtarwall/xwatch mcp
+codex mcp add xwatch --env DH_MCP_ALLOWED_ROOTS="$HOME/code" -- xwatch mcp
 ```
 
 Cursor (`~/.cursor/mcp.json`, or `.cursor/mcp.json` in a project), and any other MCP client that takes a JSON config:
@@ -425,8 +434,8 @@ Cursor (`~/.cursor/mcp.json`, or `.cursor/mcp.json` in a project), and any other
 {
   "mcpServers": {
     "xwatch": {
-      "command": "npx",
-      "args": ["-y", "@xtarwall/xwatch", "mcp"],
+      "command": "xwatch",
+      "args": ["mcp"],
       "env": { "DH_MCP_ALLOWED_ROOTS": "/path/to/your/code" }
     }
   }

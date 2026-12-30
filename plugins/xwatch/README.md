@@ -4,8 +4,9 @@ XWatch is a free, open-source security check for your app and every change you m
 machine, lists the weak spots it suspects and gives your coding agent the steps to fix them. It raises an alert only
 when a test reproduced the problem: no exploit, no alert.
 
-This plugin adds the XWatch MCP server to Claude Code. The server runs on your machine and Claude Code starts it with
-`npx -y @xtarwall/xwatch@0.2.13 mcp`.
+This plugin adds the XWatch MCP server to Claude Code. The server is XWatch 0.2.13, one file inside the
+plugin (`server/xwatch-mcp.mjs`), and Claude Code starts it on your machine with `node`. Nothing is taken from the project
+you have open: not a package, not an npm setting.
 
 ## Install
 
@@ -18,6 +19,13 @@ claude plugin install xwatch@xtarwall
 
 There is nothing to configure. Start a session in your project and ask: "Check this app with XWatch."
 
+To update, run these two and restart Claude Code:
+
+```bash
+claude plugin marketplace update xtarwall
+claude plugin update xwatch@xtarwall
+```
+
 ## What it may read
 
 XWatch scans only the folder you opened Claude Code in, and that folder must be a git repository. If you open a
@@ -26,11 +34,11 @@ folder instead.
 
 ## What it runs and connects to
 
-- **Runs:** the npm package `@xtarwall/xwatch` (AGPL-3.0-only, source at https://github.com/xtarwall/xwatch). `npx`
-  downloads it from npm the first time.
+- **Runs:** `server/xwatch-mcp.mjs` (AGPL-3.0-only), built from https://github.com/xtarwall/xwatch with
+  `npm run build:plugin`. It downloads nothing to start. XWatch also calls your own `git`.
 - **Xtarwall's free brain:** off until you say yes once. After that, the app check sends a coded summary of your app:
-  no code, no file names and no route names. `npx @xtarwall/xwatch brain off` takes the yes back. What is received and
-  kept: https://xtarwall.com/privacy/ (section 3.2A).
+  no code, no file names and no route names. To take the yes back, run
+  `cd ~ && npx -y @xtarwall/xwatch brain off`. What is received and kept: https://xtarwall.com/privacy/ (section 3.2A).
 - **AI providers:** none unless you set your own key and a run budget. XWatch then calls that provider from your machine.
 - **Active tests:** off. They run only against one target you name, with a written scope grant
   ([CONSENT.md](https://github.com/xtarwall/xwatch/blob/main/CONSENT.md)).

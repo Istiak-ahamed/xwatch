@@ -5,6 +5,7 @@ Thank you for helping. Issues and pull requests are welcome on github.com/xtarwa
 ## Before you open a pull request
 
 - Run `npm install` once, then `npm test`. Add a test that fails before your change and passes after it.
+- Do not edit or rebuild `plugins/xwatch/server/`: it is built for a release (`npm run build:plugin`).
 - Keep each pull request to one change, and say in its description what it changes and why.
 - Report a security problem privately, as [SECURITY.md](SECURITY.md) describes, never in a public issue.
 
