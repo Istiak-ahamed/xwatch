@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Docs: README and SECURITY.md list the official sources of XWatch. The `xwatch` package on PyPI is an unrelated project.
+- Docs: the README's known gaps match 0.2.13. Three are gone because 0.2.12 fixed them: Python base constructors,
+  `__post_init__` / `__new__` and a stray `composer.json`. Two are corrected: a PHP name in another case is listed, not
+  followed. PHP in a `vendor` folder that is not Composer's has its own 1,000-file cap. One is new: a PHP function with
+  no namespace that is reached only through Composer's autoload `files` is neither followed nor listed.
+
 ## 0.2.13 (30 December 2026)
 
 - `xwatch scan` now runs the local code checks on the routes touched by the change (detected, not proven; never the exit

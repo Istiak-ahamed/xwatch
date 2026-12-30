@@ -165,6 +165,22 @@ Add it to your coding agent, for example Claude Code (Codex, Cursor and other MC
 claude mcp add xwatch --scope user -e DH_MCP_ALLOWED_ROOTS="$HOME/code" -- npx -y @xtarwall/xwatch mcp
 ```
 
+### Official sources
+
+Install XWatch from these addresses and nowhere else:
+
+| Where | Official address |
+|---|---|
+| npm | [`@xtarwall/xwatch`](https://www.npmjs.com/package/@xtarwall/xwatch) |
+| JSR | [`@xtarwall/xwatch`](https://jsr.io/@xtarwall/xwatch) |
+| Container image | [`ghcr.io/xtarwall/xwatch`](https://github.com/xtarwall/xwatch/pkgs/container/xwatch) |
+| Single executable files | [GitHub Releases](https://github.com/xtarwall/xwatch/releases) |
+| One-line installer | `https://xtarwall.com/install.sh`, shown at [xtarwall.com/watch](https://xtarwall.com/watch/); it downloads a release tag from the GitHub repository and checks its SHA-256 |
+| GitHub (also the GitHub Action) | [`github.com/xtarwall/xwatch`](https://github.com/xtarwall/xwatch) |
+
+XWatch is not published on PyPI, RubyGems, Packagist, Maven Central, NuGet or crates.io. The package named `xwatch` on
+PyPI is an unrelated project.
+
 ### Point it at your app
 
 1. Ask your agent to check your app (the `xtarwall_check_app` tool), or run `xwatch check` in the app's folder. XWatch finds the app's routes and weak spots itself, with no config file (it reads JavaScript, TypeScript and Python apps, for example Next.js, Express, FastAPI or Django); the first time, it asks once before anything leaves your machine ([How XWatch works](#how-xwatch-works)).
@@ -368,16 +384,16 @@ same-package classes, Rust modules and method calls on an instance created in th
 (`repo = new Repo(); repo.find(id)`).
 
 Known gaps (0.2.13):
-- **PHP names in another case.** PHP matches class, function and method names in any case; XWatch matches them
-  exactly, so `new pinger($h)`, `Run_Ping($h)` or `PINGER::Run($h)` for a `class Pinger` / `function run_ping` is
-  not followed.
-- **Python constructors through a base in another file.** `super().__init__(..)` into a base class defined in
-  another project file, and `__post_init__` / `__new__`, are not followed.
-- **Composer vendor edge cases.** A stray `composer.json` inside a project folder (for example `app/composer.json`)
-  makes `app/vendor/` count as Composer's vendor folder, so it is not read. PHP files in a `vendor` folder that is
-  not Composer's count toward the 4,000-file PHP read cap. In a project with more than 256 autoload `files`
-  entries, a helper that takes no arguments and is defined past the 256th entry is quiet (one that is passed
-  request input is listed as over_budget).
+- **PHP names in another case are listed, not followed.** PHP matches class, function and method names in any case. A
+  call written in another case than the declaration (`new pinger($h)`, `Run_Ping($h)` or `PINGER::Run($h)` for a
+  `class Pinger` / `function run_ping`) is listed under "Not assessed" (calls_unread), so check it by hand.
+- **PHP global functions from Composer's autoload `files`.** A function with no namespace that a handler reaches only
+  through an autoload `files` entry (a common `helpers.php`) is neither followed nor listed. It is followed when the
+  file is also pulled in with `require` / `include`.
+- **More than 256 autoload `files` entries.** A function defined past the 256th entry is not followed. The call is
+  listed as over_budget when it passes request input and is quiet when it takes no arguments.
+- **PHP in a `vendor` folder that is not Composer's** is read up to 1,000 files. Past that, the files are listed as
+  file_cap.
 
 ## Add it to your coding agent
 
