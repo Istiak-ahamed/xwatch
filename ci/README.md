@@ -21,7 +21,8 @@ run inside that CI. A row becomes "tested" only after it really ran there.
 
 **Pin the image by digest.** Each template carries `ghcr.io/xtarwall/xwatch:0@sha256:REPLACE_WITH_RELEASE_DIGEST`.
 Replace it with the line printed by the release (the "XWatch image" job summary, and `xwatch-image-digest.txt` on the
-GitHub Release). Check where it came from with
+GitHub Release; until the release exists, the "Release image" run for that tag carries it as the `xwatch-image-digest`
+artifact). Check where it came from with
 `gh attestation verify oci://ghcr.io/xtarwall/xwatch:<version>@sha256:<digest> --repo xtarwall/xwatch`.
 
 **Who runs it.** No template scans as root. XWatch runs git with no global or system git config, so git's "dubious
