@@ -155,7 +155,7 @@ async function refuseInsideRepo(top: string, env: WatchEnv, outputs: (string | u
 }
 
 const HINTS: Record<string, string> = {
-  repo_config_refused: " (in GitHub Actions, check out with actions/checkout `persist-credentials: false`)",
+  repo_config_refused: " (in GitHub Actions, check out with actions/checkout `persist-credentials: false`; on GitLab CI, use the job in ci/gitlab/.gitlab-ci.yml, which drops the runner's include.path and credential.* keys first)",
   bad_ref: " (in GitHub Actions, check out with actions/checkout `fetch-depth: 0` so the base commit exists)",
 };
 
