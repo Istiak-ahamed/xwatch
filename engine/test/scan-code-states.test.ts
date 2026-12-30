@@ -213,7 +213,7 @@ test("MCP scan_changes runs the same code checks: detected, not proven, cleaned;
   assert.equal(r.code.findings[0].cwe, "CWE-78");
   assert.equal(r.code.findings[0].file, "src/server.js");
   assert.equal(r.code.findings[0].path, "/notes/:id/export");
-  assert.equal(r.code.filesNotRead.file_too_large, 1);
+  assert.equal(r.code.notReadCounts.file_too_large, 1);
   assert.match(r.code.gap!, /incomplete: 1 changed file\(s\) not read/);
   assert.ok(r.notes.some((n: string) => /local code checks still read the changed routes/.test(n)));
   assert.equal(watch.rawCodeReport()!.findings.length, 1, "the CLI renders this same report");
@@ -221,4 +221,23 @@ test("MCP scan_changes runs the same code checks: detected, not proven, cleaned;
   const scoped = await watch.scan({ repoPath: repo, baseRef: "main", paths: ["src/big.js"] });
   assert.equal(scoped.code.detected, 0, "paths narrows the code checks too");
   assert.equal(scoped.code.state, "incomplete");
+});
+
+test("scan: a failed code-check run prints its own line in the terminal, --json and the PR comment; exit 0; no detected line", async () => {
+  const repo = makeRepo("failed", (r) => writeFileSync(join(r, "src", "server.js"), CMDI));
+  const orig = XtarwallWatch.prototype.rawCodeReport;
+  XtarwallWatch.prototype.rawCodeReport = () => failedCodeReport("");
+  try {
+    const s = await scanAll(repo, "failed");
+    assert.equal(s.code, 0, s.err);
+    assert.equal(s.jcode, 0);
+    assert.match(s.text, /Code checks on the changed routes did not run \(they failed\), so a count of 0 here does not mean the changed code is clean\./);
+    assert.doesNotMatch(s.text, /Code checks on the changed routes: \d+ detected/);
+    assert.equal(s.json.code.state, "failed");
+    assert.match(s.json.code.gap, /did not run \(they failed\)/);
+    assert.match(s.md, /⚠️ Code checks on the changed routes did not run \(they failed\)/);
+    assert.doesNotMatch(s.md, /nothing was assessed/);
+  } finally {
+    XtarwallWatch.prototype.rawCodeReport = orig;
+  }
 });

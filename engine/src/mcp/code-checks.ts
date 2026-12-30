@@ -180,7 +180,7 @@ export function codeMcpView(r: CodeReport, clean: (s: unknown, max?: number) => 
     })),
     more: Math.max(0, r.findings.length - maxList),
     routesNotRead: r.notRead.length,
-    filesNotRead: notReadCounts(r),
+    notReadCounts: notReadCounts(r),
     changeTruncated: r.changeTruncated,
     changeDropped: r.changeDropped,
     listTruncated: r.listTruncated,
