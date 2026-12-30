@@ -11,8 +11,8 @@
  *   ok          every changed file the reader wanted was read and the change list was complete.
  *   incomplete  something in the change was not read (a file too large, past the file cap, a symlink, unreadable, a
  *               route body not read), a changed route was not checked (ANY coverage reason except the allowlist
- *               COVERAGE_OK: fail closed), a changed code file no checked route reads (a helper not checked through its
- *               callers), the time or byte budget ran out, or the change list was cut (cs.truncated), or paths were
+ *               COVERAGE_OK: fail closed), a changed code file with a sink call that no checked route reaches (see
+ *               `sinkPathsOf`), the time or byte budget ran out, or the change list was cut (cs.truncated), or paths were
  *               dropped (cs.dropped), or git listed more files than the reader takes (listTruncated).
  *   failed      the checks threw: findings are 0 because nothing ran, never because the code is clean.
  * "Not read" is only what the reader SAYS it skipped. A changed test file, README, manifest or deleted file is not a
@@ -21,6 +21,7 @@
 import type { ChangeSet, ResolvedRepo } from "./repo.ts";
 import { readRepoFiles, CODE_EXT, type SkippedFile } from "../mapper/files.ts";
 import { mapFiles, type LocalCheckHit, type LocalSkip, type MapResult } from "../mapper/map.ts";
+import { fileSinkKinds, jsClientSide, sinkLangOf } from "../mapper/sinks.ts";
 import type { CoverageReason } from "../mapper/types.ts";
 import { LOCAL_TEXT } from "../app/check-app.ts";
 import type { DetectedNoteIn } from "../report/sarif.ts";
@@ -53,8 +54,8 @@ export interface CodeReport {
   filesNotRead: { file: string; reason: FileNotReadReason }[];
   /** routes in changed files the mapper found but could not check (a coverage reason outside COVERAGE_OK), one per entry. */
   routesNotChecked: { file: string; line: number; reason: CoverageReason; method?: string }[];
-  /** changed code files the reader read that no checked route reads (not a route file, not a followed helper): a
-   *  helper whose callers were not worked out, so its sinks were not checked through them. */
+  /** changed code files the reader read, with a sink call (`sinkPathsOf`), that no checked route reaches (not a route
+   *  file, not a followed helper): their callers were not worked out, so those sinks were not checked through them. */
   helpersNotChecked: string[];
   /** the time or byte budget ran out: what was not reached is not checked. */
   budgetExhausted: boolean;
@@ -74,7 +75,7 @@ const rootRelOf = (repo: ResolvedRepo) => (repo.root === repo.top ? "" : repo.ro
 export function codeReportFrom(
   rootRel: string,
   change: { paths: readonly string[]; truncated: boolean; dropped: number },
-  read: { skipped: readonly SkippedFile[]; listTruncated: boolean; paths?: readonly string[]; budgetExhausted?: boolean },
+  read: { skipped: readonly SkippedFile[]; listTruncated: boolean; paths?: readonly string[]; budgetExhausted?: boolean; sinkPaths?: ReadonlySet<string> },
   m: (Pick<MapResult, "allRoutes" | "localChecks" | "localSkipped" | "coverage"> & Partial<Pick<MapResult, "localRead" | "budgetExhausted">>) | null,
 ): CodeReport {
   const changed = new Set(change.paths.filter((p) => p.startsWith(rootRel)).map((p) => p.slice(rootRel.length)));
@@ -87,13 +88,22 @@ export function codeReportFrom(
     if (READER_REASONS.has(c.reason)) { if (!files.has(c.file)) files.set(c.file, c.reason as FileNotReadReason); continue; }
     routesNotChecked.push({ file: c.file, line: c.line, reason: c.reason, ...(c.method ? { method: c.method } : {}) });
   }
-  // a changed code file no checked route reads: its sinks were not checked through its callers
+  // a changed code file with a sink call that no checked route reaches: its sinks were not checked through its callers.
+  // Review 30 Dec 2026 (H1): (a) a repo where the mapper found no server at all (no route, no route skipped, no coverage
+  // entry other than the reader's own skips) has no route to check through, so no such gap; (b) only files with a sink
+  // call count (`read.sinkPaths`; absent = every code file counts, fail closed). Residual risk: a changed, unreached file
+  // with NO sink call that only passes input on to an unchanged sink file (that needs the linker to miss both the route
+  // and the middle file).
   const helpersNotChecked: string[] = [];
-  if (m && read.paths) {
+  const noServer = !!m && m.allRoutes.length === 0 && m.localSkipped.length === 0 && (m.localRead ?? []).length === 0
+    && !(m.coverage ?? []).some((c) => !READER_REASONS.has(c.reason));
+  if (m && read.paths && !noServer) {
     const reached = new Set<string>();
     for (const x of m.localRead ?? m.allRoutes) { reached.add(x.file); for (const f of (x as { files?: string[] }).files ?? []) reached.add(f); }
-    const covered = new Set((m.coverage ?? []).map((c) => c.file));
-    for (const p of read.paths) if (changed.has(p) && CODE_EXT.test(p) && !reached.has(p) && !covered.has(p) && !files.has(p)) helpersNotChecked.push(p);
+    const covered = new Set((m.coverage ?? []).filter((c) => !COVERAGE_OK.has(c.reason)).map((c) => c.file));
+    for (const p of read.paths) {
+      if (changed.has(p) && CODE_EXT.test(p) && !reached.has(p) && !covered.has(p) && !files.has(p) && (!read.sinkPaths || read.sinkPaths.has(p))) helpersNotChecked.push(p);
+    }
     helpersNotChecked.sort();
   }
   const r: CodeReport = {
@@ -113,6 +123,35 @@ export function codeReportFrom(
   if (r.filesNotRead.length || r.notRead.length || r.routesNotChecked.length || r.helpersNotChecked.length || r.budgetExhausted
     || r.changeTruncated || r.changeDropped || r.listTruncated) r.state = "incomplete";
   return r;
+}
+
+/** Folders whose files a server does not import (developer scripts, database migrations and seed data). */
+const OFFLINE_DIR = /(^|\/)(scripts|migrations|migrate|seeds|seeders)\//;
+const dirOf = (p: string) => (p.includes("/") ? p.slice(0, p.lastIndexOf("/") + 1) : "");
+
+/** Review 30 Dec 2026 (H1 rules b and c): the changed code files (scan-root relative) that hold a sink call worth a
+ *  "not checked" gap. A file counts when it calls a sink the checks know for its language (`fileSinkKinds`), except:
+ *   - a file under scripts/, migrations/, migrate/, seeds/ or seeders/ (run by a developer, not imported by a server);
+ *   - a JS/TS file whose ONLY sink calls are fetch-like (fetch, axios, got, ky...) and that runs in the browser: it says
+ *     "use client", is .jsx/.tsx without "use server", imports react / react-dom / vue / svelte / @angular/* /
+ *     next/navigation, sits under components|client|frontend|web|ui|public|static|browser (not pages/api, app/api), or
+ *     its nearest package.json folder holds no route file. A browser fetch is not a server-side request forgery. */
+export function sinkPathsOf(
+  files: readonly { path: string; text: string }[], changed: ReadonlySet<string>, routeFiles: readonly string[],
+): Set<string> {
+  const pkgDirs = new Set(files.filter((f) => /(^|\/)package\.json$/.test(f.path)).map((f) => dirOf(f.path)));
+  const nearestPkg = (p: string) => { let d = dirOf(p); for (;;) { if (pkgDirs.has(d)) return d; if (!d) return ""; d = dirOf(d.slice(0, -1)); } };
+  const routePkgs = new Set(routeFiles.map(nearestPkg));
+  const out = new Set<string>();
+  for (const f of files) {
+    if (!changed.has(f.path) || !CODE_EXT.test(f.path) || OFFLINE_DIR.test(f.path)) continue;
+    const kinds = fileSinkKinds(f.path, f.text);
+    if (!kinds.size) continue;
+    const fetchOnly = kinds.size === 1 && kinds.has("ssrf") && sinkLangOf(f.path) === "js";
+    if (fetchOnly && (jsClientSide(f.path, f.text) || !routePkgs.has(nearestPkg(f.path)))) continue;
+    out.add(f.path);
+  }
+  return out;
 }
 
 /** A run that threw: state failed, nothing claimed. */
@@ -139,7 +178,10 @@ export async function changedCodeChecks(repo: ResolvedRepo, cs: Pick<ChangeSet, 
     // the read stopped short: the map would see a partial repo (and spend more time), so nothing is claimed
     if (budgetExhausted) return codeReportFrom(rootRel, change, { skipped, listTruncated, budgetExhausted: true }, null);
     await new Promise<void>((res) => setImmediate(res)); // let a waiting deadline timer run before the synchronous map
-    return codeReportFrom(rootRel, change, { skipped, listTruncated, paths }, mapFiles(files, skipped, listTruncated, { deadline }));
+    const m = mapFiles(files, skipped, listTruncated, { deadline });
+    const changed = new Set(changedPaths.filter((p) => p.startsWith(rootRel)).map((p) => p.slice(rootRel.length)));
+    const sinkPaths = sinkPathsOf(files, changed, [...m.allRoutes, ...(m.localRead ?? [])].map((x) => x.file));
+    return codeReportFrom(rootRel, change, { skipped, listTruncated, paths, sinkPaths }, m);
   } catch {
     return failedCodeReport(rootRel, cs);
   }
@@ -170,18 +212,20 @@ export function codeGapLine(r: CodeReport): string | undefined {
   if (r.filesNotRead.length) parts.push(`${r.filesNotRead.length} changed file(s) not read`);
   if (r.notRead.length) parts.push(`${r.notRead.length} changed route(s) not read`);
   if (r.routesNotChecked.length) parts.push(`${r.routesNotChecked.length} changed route(s) the checks could not follow`);
-  if (r.helpersNotChecked.length) parts.push(`${r.helpersNotChecked.length} changed helper file(s) not checked through their callers`);
+  if (r.helpersNotChecked.length) parts.push(`${r.helpersNotChecked.length} changed code file(s) with a sink call that no checked route reaches`);
   if (r.budgetExhausted) parts.push("the time or size budget for one run ran out");
   if (r.changeTruncated) parts.push("the change list was cut short");
   if (r.changeDropped) parts.push(`${r.changeDropped} changed path(s) skipped (outside the scan folder or too long)`);
   if (r.listTruncated) parts.push("the repo has more files than one run reads");
-  return `Code checks on the changed routes are incomplete: ${parts.join("; ")}. The count above covers only what was read; it does not mean the rest is clean.`;
+  return `Code checks on the changed routes are incomplete: ${parts.join("; ")}. Findings cover only what was read; this does not mean the rest is clean.`;
 }
 
 /** The "detected, not proven" line (terminal and PR comment), counts only. Undefined with no findings. */
 export function codeDetectedLine(r: CodeReport): string | undefined {
   if (!r.findings.length) return undefined;
-  return `Detected, not proven: the local code checks flagged ${r.findings.length} route(s) in the changed files (${codeCounts(r.findings).map(([cwe, n]) => `${cwe} x${n}`).join(", ")}). Nothing was attacked; \`xwatch check\` shows file, line and the fix.`;
+  // one finding per kind per route: the route count is the distinct routes (review 30 Dec 2026, M1)
+  const routes = new Set(r.findings.map((h) => `${h.method} ${h.path} ${h.file} ${h.line}`)).size;
+  return `Detected, not proven: the local code checks flagged ${r.findings.length} finding(s) on ${routes} route(s) touched by the change (${codeCounts(r.findings).map(([cwe, n]) => `${cwe} x${n}`).join(", ")}). Nothing was attacked; \`xwatch check\` shows file, line and the fix.`;
 }
 
 /** true when the report has anything to show (it ran on a changed route, found something, or did not read something). */

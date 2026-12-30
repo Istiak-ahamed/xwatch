@@ -95,10 +95,10 @@ test("static scan (no candidates): exit 0, SARIF with no results, comment says n
   const md = readFileSync(comment, "utf8");
   assert.ok(md.startsWith("<!-- xtarwall:scan -->"));
   assert.doesNotMatch(md, /No exploit, no alert/, "a static run claims no pass");
-  // detect-gap 30 Dec (review 14:22): the fixture's changed file is a code file no route reads, so the code checks now
-  // say it was not checked through its callers, and the static header is the word-7 one ("no candidate was assessed")
-  assert.match(md, /no candidate was assessed|nothing was assessed/);
-  assert.match(md, /1 changed helper file\(s\) not checked through their callers/);
+  // review 30 Dec 2026 (H1): the fixture's changed file is a code file no route reads but it holds no sink call, so the
+  // code checks have nothing to say (no gap line) and the header is the plain "nothing was assessed" one
+  assert.match(md, /nothing was assessed/);
+  assert.doesNotMatch(md, /Code checks/);
   const j = JSON.parse(t.out.join(""));
   assert.equal(j.mode, "static");
   assert.equal(j.changed.count, 1);

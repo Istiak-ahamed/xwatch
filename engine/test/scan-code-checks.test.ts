@@ -86,7 +86,7 @@ test("SARIF stays proven-only by default; --include-detected adds one note; --on
   assert.equal(await runScan(["--base", "main", "--sarif", plain, "--comment", comment], {}, io(repo).io), 0);
   assert.deepEqual(JSON.parse(readFileSync(plain, "utf8")).runs[0].results, []);
   const md = readFileSync(comment, "utf8");
-  assert.match(md, /Detected, not proven: the local code checks flagged 1 route\(s\) in the changed files \(CWE-78 x1\)/);
+  assert.match(md, /Detected, not proven: the local code checks flagged 1 finding\(s\) on 1 route\(s\) touched by the change \(CWE-78 x1\)/);
   assert.doesNotMatch(md, /nothing was assessed/, "a comment with a detected note does not say nothing was assessed");
 
   assert.equal(await runScan(["--base", "main", "--sarif", withNotes, "--include-detected"], {}, io(repo).io), 0);
