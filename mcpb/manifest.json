@@ -1,0 +1,41 @@
+{
+  "manifest_version": "0.3",
+  "name": "xwatch",
+  "display_name": "XWatch by Xtarwall",
+  "version": "0.2.13",
+  "description": "Free security checks for your app and your git changes, run on your machine. An alert only when a test reproduced the problem.",
+  "author": { "name": "Xtarwall", "url": "https://xtarwall.com" },
+  "homepage": "https://xtarwall.com/watch/",
+  "documentation": "https://github.com/xtarwall/xwatch#readme",
+  "support": "https://github.com/xtarwall/xwatch/issues",
+  "license": "AGPL-3.0-only",
+  "repository": { "type": "git", "url": "https://github.com/xtarwall/xwatch.git" },
+  "icon": "icon.png",
+  "keywords": ["security", "mcp", "appsec", "code-review", "coding-agents"],
+  "server": {
+    "type": "node",
+    "entry_point": "xwatch-mcp.mjs",
+    "mcp_config": {
+      "command": "node",
+      "args": ["${__dirname}/xwatch-mcp.mjs"],
+      "env": { "DH_MCP_ALLOWED_ROOTS": "${user_config.allowed_roots}" }
+    }
+  },
+  "user_config": {
+    "allowed_roots": {
+      "type": "string",
+      "title": "Folders XWatch may scan",
+      "description": "Colon-separated absolute folders that hold your code.",
+      "required": true
+    }
+  },
+  "tools": [
+    { "name": "xtarwall_scan_changes", "description": "Scan what changed in a local git repo before a push." },
+    { "name": "xtarwall_check_app", "description": "Zero-config check of a local app. No attacks are run." },
+    { "name": "xtarwall_add_xdefend", "description": "Steps to add the XDefend request guard to an app." },
+    { "name": "xtarwall_get_findings", "description": "The last scan's findings, redacted." },
+    { "name": "xtarwall_explain_finding", "description": "What one finding's state means and what to do next." },
+    { "name": "xtarwall_status", "description": "Model mode, run budget and ledger state." }
+  ],
+  "compatibility": { "runtimes": { "node": ">=22.6.0" } }
+}
