@@ -54,7 +54,8 @@ export interface SarifOptions {
 }
 
 /** structurally the same as engine/src/iac DetectedNote (kept here so the report module imports nothing from iac). */
-export interface DetectedNoteIn { ruleId: string; title: string; cwe: string; fix: string[]; uri: string; startLine: number; resource: string; detail?: string }
+/** `tag` names the check family in SARIF (default "infrastructure-as-code"; "local-code-check" for the code checks). */
+export interface DetectedNoteIn { ruleId: string; title: string; cwe: string; fix: string[]; uri: string; startLine: number; resource: string; detail?: string; tag?: string }
 
 function detectedRules(notes: readonly DetectedNoteIn[]): Json[] {
   const byId = new Map<string, DetectedNoteIn>();
@@ -66,7 +67,7 @@ function detectedRules(notes: readonly DetectedNoteIn[]): Json[] {
     fullDescription: { text: `${n.title} Detected by reading files on the machine; nothing was attacked or proven.` },
     help: { text: `Fix: ${n.fix.join(" ")}` },
     defaultConfiguration: { level: "note" },
-    properties: { tags: ["security", "detected-not-proven", "infrastructure-as-code", n.cwe] },
+    properties: { tags: ["security", "detected-not-proven", n.tag ?? "infrastructure-as-code", n.cwe] },
   }));
 }
 
