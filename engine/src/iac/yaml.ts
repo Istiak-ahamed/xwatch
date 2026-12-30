@@ -17,6 +17,10 @@ export async function loadYamlLib(): Promise<boolean> {
   return lib !== null;
 }
 
+/** A build that carries `yaml` inside itself (the Claude Code plugin's server) hands it over here, so nothing is resolved
+ *  from disk. */
+export function useBundledYaml(m: typeof YamlLib): void { lib = m; }
+
 /** The package's own root: the nearest folder upward whose package.json is ours (source and dist sit at different
  *  depths, so this is walked, not hard-coded). */
 export function findPackageRoot(start: string): string | null {

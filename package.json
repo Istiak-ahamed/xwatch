@@ -45,7 +45,8 @@
   "scripts": {
     "build": "node scripts/build-dist.mjs",
     "prepack": "node scripts/build-dist.mjs",
-    "version": "node scripts/gen-version.mjs && git add engine/src/version.gen.ts jsr.json",
+    "build:plugin": "node scripts/plugin/build-plugin.mjs",
+    "version": "node scripts/gen-version.mjs && node scripts/plugin/build-plugin.mjs && git add engine/src/version.gen.ts jsr.json plugins/xwatch/server",
     "pretest": "node scripts/gen-version.mjs --check",
     "test": "node --experimental-strip-types --test engine/test/*.test.ts"
   },
