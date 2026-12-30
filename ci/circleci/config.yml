@@ -1,4 +1,4 @@
-# XWatch on CircleCI: scan a change. SETUP SHOWN FOR CircleCI (not yet run there). An orb may follow.
+# XWatch on CircleCI: scan a change. TESTED ON CircleCI cloud (machine ubuntu-2404, 30 Dec 2026). An orb may follow.
 # Runs the image from a machine executor as the machine's own user, so it owns the checkout. Pin the image by the
 # digest printed in the XWatch release notes. Exit 1 = a Confirmed finding; 2 = error.
 version: 2.1

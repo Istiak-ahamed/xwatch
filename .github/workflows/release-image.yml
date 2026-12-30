@@ -244,4 +244,33 @@ jobs:
               echo "::error::xwatch-image-digest.txt is already on release $GITHUB_REF_NAME; refusing to replace it"; exit 1
             fi
             gh release upload "$GITHUB_REF_NAME" xwatch-image-digest.txt --repo "$GITHUB_REPOSITORY"
+          elif [ "$RELEASE" = "true" ]; then
+            # v0.2.12 (29 Dec 2026): the image was pushed before its GitHub Release existed, so no digest file reached
+            # the release and the ci/ README's "copy it from the release" step had nothing to copy.
+            echo "::warning::no GitHub Release $GITHUB_REF_NAME yet: attach the 'xwatch-image-digest' artifact of this run to it (gh release upload $GITHUB_REF_NAME xwatch-image-digest.txt)"
           fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: xwatch-image-digest
+          path: xwatch-image-digest.txt
+          if-no-files-found: error
+      - name: A stranger can pull it (anonymous pull of the new index, no login)
+        # The ci/ templates and the README's docker lines pull ghcr.io/xtarwall/xwatch with no credentials. On 30 Dec 2026
+        # every hosted CI proof (GitLab, CircleCI) failed at the pull with "unauthorized": the GHCR package was private.
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          set -euo pipefail
+          repo="${IMAGE#ghcr.io/}"
+          token="$(curl -fsS "https://ghcr.io/token?service=ghcr.io&scope=repository:$repo:pull" | jq -r '.token // empty' || true)"
+          code=000
+          if [ -n "$token" ]; then
+            code="$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $token" \
+              -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json' \
+              "https://ghcr.io/v2/$repo/manifests/$DIGEST")"
+          fi
+          if [ "$code" != "200" ]; then
+            echo "::error::an anonymous pull of $IMAGE@$DIGEST fails: the GHCR package is private, so every ci/ template fails at the pull. Make the package public (Package settings, Change visibility), then re-run this job."
+            exit 1
+          fi
+          echo "anonymous pull ok: $IMAGE@$DIGEST"

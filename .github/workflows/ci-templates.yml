@@ -38,11 +38,11 @@ jobs:
           check-jsonschema --regex-variant nonunicode --builtin-schema vendor.azure-pipelines ci/azure-pipelines/azure-pipelines.yml
           check-jsonschema --builtin-schema vendor.circle-ci ci/circleci/config.yml
           check-jsonschema --builtin-schema vendor.cloudbuild ci/cloudbuild/cloudbuild.yaml
-      - name: Every template pins the image by digest and says "setup shown for"
+      - name: Every template pins the image by digest and says "setup shown for" or "tested on"
         run: |
           set -euo pipefail
           for f in ci/gitlab/.gitlab-ci.yml ci/bitbucket/bitbucket-pipelines.yml ci/azure-pipelines/azure-pipelines.yml ci/codebuild/buildspec.yml ci/cloudbuild/cloudbuild.yaml ci/jenkins/Jenkinsfile ci/circleci/config.yml; do
             grep -q 'ghcr.io/xtarwall/xwatch:0@sha256:' "$f" || { echo "::error file=$f::image not pinned by digest"; exit 1; }
-            grep -qi 'SETUP SHOWN FOR' "$f" || { echo "::error file=$f::missing the 'setup shown for' label"; exit 1; }
+            grep -qiE 'SETUP SHOWN FOR|TESTED ON' "$f" || { echo "::error file=$f::missing the 'setup shown for' or 'tested on' label"; exit 1; }
             echo "ok: $f"
           done
