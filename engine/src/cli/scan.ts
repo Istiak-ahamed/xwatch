@@ -15,6 +15,15 @@
  * default ("no exploit, no alert"): the notes go into SARIF only with --include-detected (the run is then labelled
  * "detected notes included"). --only-proven leaves them out everywhere, and wins over --include-detected.
  *
+ * The local code checks of `xwatch check` (engine/src/mapper: command injection, SSRF, path traversal, SQL built from
+ * request input) run too, on the routes whose handler file is in the change. Same rules as the IaC notes: "detected,
+ * not proven", never part of the exit code, SARIF only with --include-detected, counts per check in the terminal,
+ * file and line in --json. They read code on this machine only; nothing is sent. Without this a static run (no
+ * DH_CANDIDATES) checked nothing in the changed code and still printed "0 affected candidate(s); confirmed 0".
+ * They run ONCE, inside XtarwallWatch.scan (mcp/code-checks.ts, the same function the MCP tool returns), and carry a
+ * state (ok | incomplete | failed): a changed file not read, a cut change list or a failed run prints a fixed,
+ * count-only line in the terminal, --json and the PR comment, so 0 findings never reads as clean when it is not.
+ *
  * Exit codes: 0 ok · 1 a Confirmed finding and --fail-on confirmed (the default) · 2 error or bad arguments.
  *
  * Output safety: SARIF (full proof, for access-controlled code scanning) and the PR comment (proof always redacted,
@@ -32,6 +41,9 @@ import { mdInlineCode } from "../report/md-escape.ts";
 import { PRODUCT_NAME } from "../brand.ts";
 import { exportArgsFrom, ExportArgsError, EXPORT_USAGE, EXPORT_VALUE_FLAGS, EXPORT_BOOL_FLAGS, fromScan, writeExports, exportRepoId, uploadExports, describeUpload, type ExportArgs } from "../export/index.ts";
 import { RULES as IAC_RULES, countsByRule, scanIac, toDetectedNotes, type IacReport } from "../iac/index.ts";
+import { LOCAL_TEXT } from "../app/check-app.ts";
+import { codeCounts, codeDetectedLine, codeDetectedNotes, codeGapLine, codeHasNews, codeJson, type CodeReport } from "../mcp/code-checks.ts";
+import type { DetectedNoteIn } from "../report/sarif.ts";
 
 export const SCAN_USAGE =
   "usage: xwatch scan [--repo <dir>] [--base <ref>|auto] [--sarif <file>] [--comment <file>] [--json] [--fail-on confirmed|never] [--active] [--include-detected] " + EXPORT_USAGE;
@@ -47,7 +59,7 @@ export interface ScanCliArgs {
   failOn: "confirmed" | "never";
   active: boolean;
   onlyProven: boolean;
-  /** write the IaC "detected, not proven" notes into SARIF too (off by default: SARIF results become alerts). */
+  /** write the IaC and code-check "detected, not proven" notes into SARIF too (off by default: SARIF results become alerts). */
   includeDetected: boolean;
   /** --format/--out: the export files (engine/src/export). */
   export?: ExportArgs;
@@ -199,7 +211,16 @@ export async function runScan(argv: readonly string[], env: WatchEnv, io: ScanIo
     // infrastructure as code: local, read-only, never part of the exit code; a failure here never fails the scan
     const infra: IacReport | null = args.onlyProven ? null : await scanIac(resolved).catch(() => null);
     // SARIF is proven-only unless the caller opts in (REVIEW-XWIAC M6): every SARIF result is an alert in code scanning
-    const detected = args.includeDetected && infra && infra.findings.length ? toDetectedNotes(infra) : undefined;
+    // the local code checks on the changed routes: same rules (read-only, never the exit code, never fails the scan)
+    // run once inside watch.scan (mcp/code-checks.ts, shared with the MCP tool); never null there: ok, incomplete or failed
+    const codeReport: CodeReport | null = args.onlyProven ? null : watch.rawCodeReport();
+    const notes: DetectedNoteIn[] = args.includeDetected
+      ? [...(infra && infra.findings.length ? toDetectedNotes(infra) : []), ...(codeReport ? codeDetectedNotes(codeReport) : [])]
+      : [];
+    const detected = notes.length ? notes : undefined;
+    const codeLine = codeReport ? codeDetectedLine(codeReport) : undefined;
+    // no silent 0: a fixed, count-only line whenever something in the change was not read or the checks failed
+    const gapLine = codeReport ? codeGapLine(codeReport) : undefined;
 
     if (args.sarif) await writeOut(args.sarif, toSarifString(raw, { toolVersion: WATCH_VERSION, category: "xwatch/", ...(detected ? { detected } : {}) }) + "\n");
     if (args.comment) {
@@ -212,7 +233,9 @@ export async function runScan(argv: readonly string[], env: WatchEnv, io: ScanIo
           `### ${PRODUCT_NAME} — change scan`,
           `${mdInlineCode(r.against)} · ${Number(r.changed.count) | 0} path(s) changed`,
           "",
-          "ℹ️ **Change summary only.** No candidates are configured (`DH_CANDIDATES`), so nothing was assessed and nothing is claimed either way.",
+          codeLine || gapLine
+            ? "ℹ️ **No candidates are configured** (`DH_CANDIDATES`), so no candidate was assessed and nothing is proven either way."
+            : "ℹ️ **Change summary only.** No candidates are configured (`DH_CANDIDATES`), so nothing was assessed and nothing is claimed either way.",
         ].join("\n");
       } else {
         md = renderPrComment(raw, { changeRef: r.against, changedPaths: r.changed.count, redactProof: true });
@@ -220,6 +243,8 @@ export async function runScan(argv: readonly string[], env: WatchEnv, io: ScanIo
       if (r.mode === "passive" && r.affectedCandidates > 0) {
         md += "\n\n_Passive run: no proof of concept was executed, so nothing here could be Confirmed._";
       }
+      if (codeLine) md += `\n\n⚠️ ${codeLine}`;
+      if (gapLine) md += `\n\n⚠️ ${gapLine}`;
       if (nothingLine) md += `\n\nℹ️ ${nothingLine.replace(/^n/, "N")}`;
       await writeOut(args.comment, md + "\n");
     }
@@ -243,7 +268,11 @@ export async function runScan(argv: readonly string[], env: WatchEnv, io: ScanIo
     const code = uploadFailed ? 2 : confirmed > 0 && args.failOn === "confirmed" ? 1 : 0;
     if (args.json) {
       const inf = infra && (infra.filesRead > 0 || infra.findings.length > 0) ? { infra: { detectedNotProven: true, filesRead: infra.filesRead, formats: infra.formats, findings: infra.findings, notUnderstood: infra.notUnderstood } } : {};
-      io.stdout(JSON.stringify({ ...r, exitCode: code, ...inf }) + "\n");
+      // r.code is the MCP view (cleaned, capped); the local --json carries the full block, or none at all with
+      // --only-proven or when there is nothing to say (so the key never appears twice and never reads as "ok, 0")
+      const { code: _mcpCode, ...rest } = r;
+      const cj = codeReport && codeHasNews(codeReport) ? { code: codeJson(codeReport) } : {};
+      io.stdout(JSON.stringify({ ...rest, exitCode: code, ...inf, ...cj }) + "\n");
       if (nothingLine) io.stderr(`xwatch scan: note: ${nothingLine}\n`); // stdout stays pure JSON
     } else {
       const c = r.counts;
@@ -253,6 +282,12 @@ export async function runScan(argv: readonly string[], env: WatchEnv, io: ScanIo
           `ledger ${r.ledger.valid ? "verified" : "BROKEN"}\n`,
       );
       if (nothingLine) io.stdout(`${nothingLine.replace(/^n/, "N")}\n`);
+      if (codeReport && codeReport.state !== "failed" && (codeReport.routesInChange > 0 || codeReport.findings.length > 0)) {
+        // counts per check and the fix, in our own words only: no file names or other repo text in a CI log
+        io.stdout(`Code checks on the changed routes: ${codeReport.findings.length} detected, not proven (${codeReport.routesInChange} route(s) that read a changed file, ${codeReport.notRead.length} not read); file and line in --json, --sarif with --include-detected, or \`xwatch check\`\n`);
+        for (const [cwe, n, kind] of codeCounts(codeReport.findings)) io.stdout(`  ${cwe} x${n}: ${LOCAL_TEXT[kind].title} Fix: ${LOCAL_TEXT[kind].fix[0]}\n`);
+      }
+      if (gapLine) io.stdout(`${gapLine}\n`);
       if (infra && infra.filesRead > 0) {
         // counts per rule and the fix, in our own words only: no file names or other repo text in a CI log
         io.stdout(`Infrastructure as code: ${infra.findings.length} detected, not proven (${infra.filesRead} file(s) read, ${infra.notUnderstood.length} not understood); file and line in --sarif, --json or \`xwatch check\`\n`);

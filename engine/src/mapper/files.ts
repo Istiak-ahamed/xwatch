@@ -130,9 +130,15 @@ export interface RepoFiles {
   skipped: SkippedFile[];
   /** true when git listed more files than MAX_FILES_LISTED. */
   listTruncated: boolean;
+  /** true when the read stopped at its time or byte budget (ReadOptions): the files after it were never read. */
+  budgetExhausted?: boolean;
 }
 
-export async function readRepoFiles(repo: ResolvedRepo): Promise<RepoFiles> {
+/** A total budget for one read (detect-gap 30 Dec, automated review 14:22): `deadline` (a Date.now() value) and
+ *  `maxBytes` (text read, summed). Checked between files; the read stops at the first one past either. */
+export interface ReadOptions { deadline?: number; maxBytes?: number }
+
+export async function readRepoFiles(repo: ResolvedRepo, opts: ReadOptions = {}): Promise<RepoFiles> {
   const out = await git(repo.top, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"]);
   const listed = out.split("\0").filter((s) => s !== "");
   const listTruncated = listed.length > MAX_FILES_LISTED;
@@ -163,7 +169,9 @@ export async function readRepoFiles(repo: ResolvedRepo): Promise<RepoFiles> {
     .filter((p) => !(PHP_ONLY.test(p) && (PHP_DENY.test(p) || inVendorRoots(p, vendorRoots))));
   const plan = planReads(wanted);
   for (const p of plan.capped) skipped.push({ path: p, reason: "file_cap" });
+  let bytes = 0, budgetExhausted = false;
   for (const p of plan.read) {
+    if ((opts.deadline !== undefined && Date.now() >= opts.deadline) || (opts.maxBytes !== undefined && bytes >= opts.maxBytes)) { budgetExhausted = true; break; }
     const abs = join(repo.root, p);
     try {
       const st = await lstat(abs);
@@ -177,12 +185,13 @@ export async function readRepoFiles(repo: ResolvedRepo): Promise<RepoFiles> {
       if (text === null) { skipped.push({ path: p, reason: "file_too_large" }); continue; }
       if (text === undefined) { skipped.push({ path: p, reason: "symlink" }); continue; }
       files.push({ path: p, text });
+      bytes += text.length;
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code === "ENOENT") continue; // deleted in the work tree
       skipped.push({ path: p, reason: "unreadable" });
     }
   }
-  return { files, skipped, listTruncated };
+  return { files, skipped, listTruncated, ...(budgetExhausted ? { budgetExhausted } : {}) };
 }
 
 /**

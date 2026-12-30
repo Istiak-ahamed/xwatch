@@ -46,6 +46,7 @@ import type { ScopeGrant } from "../core/gate.ts";
 import type { Finding } from "../findings/state.ts";
 import { changedFiles, containPath, resolveRepo, RepoRefusal, within, type ResolvedRepo } from "./repo.ts";
 import { PACKAGE_VERSION } from "../version.ts";
+import { changedCodeChecks, codeMcpView, type CodeBudget, type CodeReport } from "./code-checks.ts";
 
 /** The Watch product's public name (P2-04; LATEST-BRAINSTORM §5: the product is Xtarwall). Kept in this ONE
  *  constant because the tool names are fixed as `xtarwall_*`; engine/src/brand.ts still carries the engine's
@@ -88,6 +89,9 @@ export interface WatchConfig {
   publicKey: KeyObject;
   /** optional dir (outside any scanned repo) where each run's sealed records are written, 0600. */
   ledgerDir?: string;
+  /** total time / byte budget of the local code checks on the changed routes (default CODE_BUDGET_MS / CODE_BUDGET_BYTES);
+   *  past it the code report is incomplete, never ok. */
+  codeBudget?: CodeBudget;
   warnings: string[];
 }
 
@@ -254,6 +258,7 @@ export class XtarwallWatch {
   /** the last scan's UNREDACTED findings, for the local CLI's SARIF / PR-comment writers only (cli/scan.ts).
    *  Never part of any MCP or A2A answer: those carry the redacted FindingView only. */
   private lastRaw: Finding[] = [];
+  private lastCode: CodeReport | null = null;
   private busy = false;
   /** one profile per server (not per scan), so history builds up across scans. */
   private readonly intelPort: IntelPort | null;
@@ -349,7 +354,7 @@ export class XtarwallWatch {
     // passive = every grant capped at passive, so the engine's gate refuses PoC execution.
     const grants: ScopeGrant[] = activeAllowed ? c.grants : c.grants.map((g) => ({ ...g, tier: "passive" as const }));
     const mode = activeAllowed ? "active" : c.candidates.length === 0 ? "static" : "passive";
-    if (c.candidates.length === 0) notes.push("no candidates configured (DH_CANDIDATES): change summary only, nothing assessed");
+    if (c.candidates.length === 0) notes.push("no candidates configured (DH_CANDIDATES): no candidate assessed; the local code checks still read the changed routes (see code: detected, not proven)");
     notes.push(c.models.adapters.length > 0 ? `model: yours, ${c.models.tiers.map((t) => t.adapter).join(" + ")} (mock last)`
       : c.models.tiers.length > 0 ? "model: configured but off (see status warnings), offline mock ($0)"
       : c.modelKeyVars.length > 0 ? "model: key present but unused (see status warnings), offline mock ($0)" : "model: no key, offline mock ($0)");
@@ -364,6 +369,7 @@ export class XtarwallWatch {
     const found: Finding[] = [];
     this.lastAssessedOrder = [];
     this.lastRaw = [];
+    this.lastCode = null;
     if (affected.length > 0) {
       // SEC-10 per run: one shared router with NO budget of its own; every candidate is its own run (engine-scanner's
       // meterRun) and gets its OWN budget of c.budgetCents (withRunBudget meters nothing), so one candidate's spend
@@ -408,6 +414,10 @@ export class XtarwallWatch {
     }
     const counts = { confirmed: 0, suspected: 0, no_issue: 0, not_assessed: 0 };
     for (const v of views) counts[v.state]++;
+    // the local code checks of xtarwall_check_app on the changed routes (local only, never sent, never a Confirmed
+    // finding). The same function feeds `xwatch scan`, which renders this.lastCode. Never throws: a failure is a state.
+    const code = await changedCodeChecks(repo, cs, changed, this.cfg.codeBudget);
+    this.lastCode = code;
     await this.seal(runId, "mcp.scan.finished", { scanId: runId, affected: affected.length, ...counts });
 
     const chain = this.store.auditFor(c.orgId).map(storeAuditToLog).sort((x, y) => x.seq - y.seq);
@@ -426,6 +436,7 @@ export class XtarwallWatch {
       counts,
       findings: views,
       ledger: { events: chain.length, valid: summary.break === null, line: chainSummaryLine(summary), key: c.keySource, file: ledgerFile ? "written" : undefined },
+      code: codeMcpView(code, clean, MAX_LIST),
       notes,
     };
   }
@@ -434,6 +445,12 @@ export class XtarwallWatch {
    *  PR comment (which redacts the proof itself). NOT exposed over MCP/A2A: server.ts never calls this. */
   rawFindings(): readonly Finding[] {
     return this.lastRaw;
+  }
+
+  /** The last scan's local code-check report, unredacted (file and line), for the local CLI. NOT exposed over MCP/A2A:
+   *  the tool result carries the cleaned view (codeMcpView). */
+  rawCodeReport(): CodeReport | null {
+    return this.lastCode;
   }
 
   findings() {
