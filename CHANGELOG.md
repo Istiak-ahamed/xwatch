@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Claude Code plugin: this repository is now a Claude Code marketplace with one plugin, `xwatch`, which adds the XWatch
+  MCP server and limits scans to the project you have open. A test keeps its version equal to the package's.
 - Docs: README and SECURITY.md list the official sources of XWatch. The `xwatch` package on PyPI is an unrelated project.
 - Docs: the README's known gaps match 0.2.13. Three are gone because 0.2.12 fixed them: Python base constructors,
   `__post_init__` / `__new__` and a stray `composer.json`. Two are corrected: a PHP name in another case is listed, not

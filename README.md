@@ -400,7 +400,14 @@ Known gaps (0.2.13):
 Every agent runs the same command, `xwatch mcp` (or `npx -y @xtarwall/xwatch mcp` without a global install).
 `DH_MCP_ALLOWED_ROOTS` limits which folders may be scanned; set it to where your code lives.
 
-Claude Code:
+Claude Code, as a plugin (scans only the project you have open):
+
+```bash
+claude plugin marketplace add xtarwall/xwatch
+claude plugin install xwatch@xtarwall
+```
+
+Claude Code, as a plain MCP server (you choose the folders):
 
 ```bash
 claude mcp add xwatch --scope user -e DH_MCP_ALLOWED_ROOTS="$HOME/code" -- npx -y @xtarwall/xwatch mcp

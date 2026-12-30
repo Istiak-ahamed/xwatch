@@ -1,0 +1,15 @@
+{
+  "name": "xwatch",
+  "displayName": "XWatch by Xtarwall",
+  "version": "0.2.13",
+  "description": "Free security checks for your app and your git changes, run on your machine. An alert only when a test reproduced the problem.",
+  "author": { "name": "Xtarwall", "url": "https://xtarwall.com" },
+  "homepage": "https://xtarwall.com/watch/",
+  "repository": "https://github.com/xtarwall/xwatch",
+  "license": "AGPL-3.0-only",
+  "keywords": ["security", "mcp", "appsec", "code-review", "coding-agents"],
+  "documentationUrl": "https://github.com/xtarwall/xwatch#readme",
+  "supportUrl": "https://github.com/xtarwall/xwatch/issues",
+  "privacyPolicyUrl": "https://xtarwall.com/privacy/",
+  "termsOfServiceUrl": "https://xtarwall.com/terms/"
+}
