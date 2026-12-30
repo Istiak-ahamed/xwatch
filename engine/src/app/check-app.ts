@@ -129,7 +129,7 @@ export function baselineFindings(s: Summary): { h: string; sev: Severity; cwe: s
 }
 
 /** What each local code check says (public, well-known weak-spot kinds; "looks like": a simple same-handler flow). */
-const LOCAL_TEXT: Record<LocalCheck["kind"], { cwe: string; title: string; fix: string[] }> = {
+export const LOCAL_TEXT: Record<LocalCheck["kind"], { cwe: string; title: string; fix: string[] }> = {
   sql_concat: { cwe: "CWE-89", title: "This route builds its database query by joining request input into the SQL text, so a caller may be able to change the query (SQL injection).", fix: [
     "Pass request values as query parameters ($1 or ?) with the values in a separate array, never joined into the SQL text.",
     "Or use your query builder or ORM methods, which send values apart from the query.",

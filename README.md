@@ -208,9 +208,10 @@ test apps (`check`, `scan` and an MCP handshake), the binaries with Node removed
 image only after the exact bytes it pushes have passed the same tests.
 
 **Other CI systems.** [`ci/`](ci/) has ready-to-copy setups that run the image, pinned by digest, for GitLab CI,
-Bitbucket Pipelines, Azure Pipelines, AWS CodeBuild, Google Cloud Build, Jenkins and CircleCI. They are setups shown
-for those systems, checked against each one's published schema where one exists; the GitHub Action below is the one that runs on every
-pull request here.
+Bitbucket Pipelines, Azure Pipelines, AWS CodeBuild, Google Cloud Build, Jenkins and CircleCI. The GitLab CI,
+CircleCI and Bitbucket Pipelines setups were tested on those hosted services on 30 December 2026 with image 0.2.11. The
+other four are setups shown for those systems and have not run there yet. All are checked against the published schema
+where one exists; the GitHub Action below is the one that runs on every pull request here.
 
 ## How XWatch works
 
@@ -366,7 +367,7 @@ same name never hides a value. Library imports are not followed. Not followed ac
 same-package classes, Rust modules and method calls on an instance created in the handler
 (`repo = new Repo(); repo.find(id)`).
 
-Known gaps (0.2.12):
+Known gaps (0.2.13):
 - **PHP names in another case.** PHP matches class, function and method names in any case; XWatch matches them
   exactly, so `new pinger($h)`, `Run_Ping($h)` or `PINGER::Run($h)` for a `class Pinger` / `function run_ping` is
   not followed.
@@ -497,7 +498,7 @@ the vendor-neutral key.
 
 | Variable | Meaning |
 |---|---|
-| `DH_CANDIDATES` | Absolute path to a module that `export default`s your candidate list (needs `DH_TARGET`). For the shape, see [the test fixture](https://github.com/xtarwall/xwatch/blob/main/engine/test/mcp-candidates.fixture.ts). Expert path; not in the single executable files (use the npm package or the image). Without it, `xwatch check` maps the app itself (zero-config) and a change scan lists the changed files. |
+| `DH_CANDIDATES` | Absolute path to a module that `export default`s your candidate list (needs `DH_TARGET`). For the shape, see [the test fixture](https://github.com/xtarwall/xwatch/blob/main/engine/test/mcp-candidates.fixture.ts). Expert path; not in the single executable files (use the npm package or the image). Without it, `xwatch check` maps the app itself (zero-config) and a change scan lists the changed files and runs the local code checks on the routes touched by the change. |
 | `DH_TARGET` | The scope target your grants name. Shown only as a sha256 prefix. |
 | `DH_GRANTS` | Absolute path to a JSON array of `{orgId, target, tier, expiresAt}` scope grants. |
 | `DH_MCP_ACTIVE_CONSENT` | Set to the exact `DH_TARGET` to allow active tests on it. |
@@ -723,8 +724,10 @@ posted with the job's own `GITHUB_TOKEN`, so there is always exactly one XWatch 
 
 Outputs: `exit-code`, `confirmed`, `sarif-file`. Candidates, grants and the other variables in the table above come
 from the job's `env:`, and must point outside the checkout (for example a file your workflow writes under
-`$RUNNER_TEMP` from a secret or a trusted branch). Without `DH_CANDIDATES` a run lists the changed files and assesses nothing, and the comment
-says so (it never shows a pass for a run that assessed nothing). On a pull request from a fork (or from Dependabot) the token is read-only, so the upload and the comment are
+`$RUNNER_TEMP` from a secret or a trusted branch). Without `DH_CANDIDATES` a run assesses no candidate, but
+still runs the local code checks of `xwatch check` (command injection, SSRF, path traversal, SQL built from request
+input) on the routes touched by the change (a changed route file or a helper it calls), shows them as detected, not
+proven and says when part of the change could not be checked; they never fail the job. The comment says so (it never shows a pass for a run that assessed nothing). On a pull request from a fork (or from Dependabot) the token is read-only, so the upload and the comment are
 skipped with a notice and the result is in the job summary. Every input reaches the shell only through environment
 variables, and third-party actions are pinned to full commit shas.
 

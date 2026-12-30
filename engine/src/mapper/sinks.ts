@@ -14,6 +14,8 @@ import { preparePy } from "./lang/python/source.ts";
 import { prepareJvm } from "./lang/jvm/source.ts";
 import { prepareCs } from "./lang/dotnet/source.ts";
 import { preparePhp } from "./lang/php/source.ts";
+import { prepareGo } from "./lang/go/source.ts";
+import { prepareRust } from "./lang/rust/source.ts";
 import { definedNames, isSafeBuiltin } from "./builtins.ts";
 
 export type SinkKind = "cmd_injection" | "ssrf" | "path_traversal" | "sql_concat";
@@ -2724,4 +2726,61 @@ function followHelpers(own: { res: SinkResult; ctx: HandlerCtx }, code: string, 
   if (unread && !skipped) skipped = "calls_unread";
   if ((over || blind) && !skipped) skipped = "over_budget";
   return { hits: [...out.values()], ...(skipped ? { skipped } : {}) };
+}
+
+/** Review 30 Dec 2026 (H1, detect-cmdi-1230): which sink kinds a WHOLE file calls, by the same per-language call
+ *  patterns the handler checks use (comment-free, strings blanked). Used only to decide whether a changed code file that
+ *  no checked route reaches is worth a "not checked" gap: a file with no sink call cannot hide one. Fail closed: an
+ *  unknown extension or a lexer that throws counts as every kind. JavaScript SQL also counts the call shapes of the older
+ *  JS SQL check (`.query(`, `.raw(`, `.execute(`, Prisma `$queryRawUnsafe(` / `$executeRawUnsafe(`). */
+const JS_SQL_CALLS = /\.(?:query|raw|execute|unsafe)\s*\(|\$(?:queryRawUnsafe|executeRawUnsafe)\s*\(/;
+const ALL_KINDS: readonly SinkKind[] = ["cmd_injection", "ssrf", "path_traversal", "sql_concat"];
+export function sinkLangOf(path: string): SinkLang | undefined {
+  const m = /\.([a-z]+)$/.exec(path);
+  switch (m?.[1]) {
+    case "ts": case "tsx": case "js": case "jsx": case "mjs": case "cjs": case "mts": case "cts": return "js";
+    case "py": return "python";
+    case "go": return "go";
+    case "php": return "php";
+    case "rb": return "ruby";
+    case "java": case "kt": case "kts": return "jvm";
+    case "cs": return "dotnet";
+    case "rs": return "rust";
+    default: return undefined;
+  }
+}
+export function fileSinkKinds(path: string, text: string): Set<SinkKind> {
+  const lang = sinkLangOf(path);
+  if (!lang) return new Set(ALL_KINDS);
+  let masked: string;
+  try {
+    masked = (lang === "js" ? prepare(text) : lang === "python" ? preparePy(text) : lang === "go" ? prepareGo(text)
+      : lang === "php" ? preparePhp(text) : lang === "ruby" ? prepareRb(text) : lang === "jvm" ? prepareJvm(text, /\.kts?$/.test(path))
+      : lang === "dotnet" ? prepareCs(text) : prepareRust(text)).masked;
+  } catch {
+    return new Set(ALL_KINDS);
+  }
+  const r = RULES[lang], out = new Set<SinkKind>();
+  // .search, never .test: the RULES patterns carry the g flag (a shared lastIndex would skip matches across files)
+  if (masked.search(r.cmdCalls) !== -1) out.add("cmd_injection");
+  if (masked.search(r.ssrfCalls) !== -1) out.add("ssrf");
+  if (masked.search(r.pathCalls) !== -1) out.add("path_traversal");
+  if (masked.search(r.sqlCalls) !== -1 || (lang === "js" && JS_SQL_CALLS.test(masked))) out.add("sql_concat");
+  return out;
+}
+/** Review 30 Dec 2026 (H1 rule c): signs in a JS/TS file's own text that it runs in the browser, so a fetch() in it is
+ *  a call from the user's browser, never a server-side request forgery. Read from the comment-free text (the masked text
+ *  blanks the strings these signs are). `.tsx` as a whole is NOT a sign on its own when it says "use server" (Next.js
+ *  server actions and route handlers live there). */
+const CLIENT_IMPORT = /(?:\bfrom|\bimport|\brequire\s*\()\s*["'](?:react|react-dom|vue|svelte|next\/navigation|@angular\/[\w.-]+)(?:\/[^"'\n]*)?["']/;
+const CLIENT_DIR = /(^|\/)(components|client|frontend|web|ui|public|static|browser)\//;
+const SERVER_API_DIR = /(^|\/)(pages|app)\/api\//;
+export function jsClientSide(path: string, text: string): boolean {
+  let code: string;
+  try { code = prepare(text).code; } catch { return false; }
+  if (/^\s*(["'])use client\1/.test(code)) return true;
+  const useServer = /(^|[\s;{])(["'])use server\2/.test(code);
+  if (/\.(tsx|jsx)$/.test(path) && !useServer) return true;
+  if (CLIENT_IMPORT.test(code)) return true;
+  return CLIENT_DIR.test(path) && !SERVER_API_DIR.test(path);
 }

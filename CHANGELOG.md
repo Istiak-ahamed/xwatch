@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.13 (30 December 2026)
+
+- `xwatch scan` now runs the local code checks on the routes touched by the change (detected, not proven; never the exit
+  code; SARIF only with --include-detected, which now adds `xwatch-code/*` note results). The MCP/A2A scan `notes` text
+  "change summary only, nothing assessed" is now "no candidate assessed; the local code checks still read the changed
+  routes (see code: detected, not proven)".
+- The MCP `xtarwall_scan_changes` tool runs the same local code checks and returns them as `code` (detected, not
+  proven). Both say when part of the change was not read or the checks failed, so 0 never reads as clean when it is not.
+- CI templates: the GitLab CI, CircleCI and Bitbucket Pipelines setups in `ci/` were tested on those hosted services with
+  image 0.2.11. The GitLab template now drops the `include` and `credential` settings the runner writes into the
+  checkout's git config, which made the scan stop with `repo_config_refused`.
+
 ## 0.2.12 (29 December 2026)
 
 - `xwatch login` (W13Y-2a): links this terminal's sign-in approval to your Xtarwall console account with the device flow, and stores nothing on this machine. POSTs only

@@ -24,7 +24,7 @@ export const TOOLS = [
     description:
       "Scan what changed in a LOCAL git repo (working tree + untracked, against HEAD or the merge-base of baseRef) before a push or deploy. " +
       "Only an absolute local path is accepted; remote URLs are refused. Passive by default: nothing is executed unless the user enabled active tests for their target. " +
-      "Returns changed files, which configured candidates the change reaches, four-state findings (confirmed / suspected / no_issue / not_assessed, redacted) and the signed-ledger check.",
+      "Returns changed files, which configured candidates the change reaches, four-state findings (confirmed / suspected / no_issue / not_assessed, redacted) and the signed-ledger check, plus the local code checks on the changed routes (detected, not proven, with a state: ok, incomplete or failed).",
     inputSchema: {
       type: "object",
       properties: {
