@@ -86,21 +86,24 @@ test("incomplete: each reader skip on a changed file (file_too_large, file_cap, 
   ];
   const r = codeReportFrom("", CHANGE(["src/a.js", "src/big.js", "src/late.js", "src/link.js", "src/locked.js"]), { skipped, listTruncated: false }, MAP());
   assert.equal(r.state, "incomplete");
-  assert.deepEqual(notReadCounts(r), { file_too_large: 1, file_cap: 1, symlink: 1, unreadable: 1, unparsed: 0 });
+  assert.deepEqual(notReadCounts(r), { file_too_large: 1, file_cap: 1, symlink: 1, unreadable: 1 });
   const line = codeGapLine(r)!;
   assert.match(line, /^Code checks on the changed routes are incomplete: 4 changed file\(s\) not read\. /);
   assert.doesNotMatch(line, /big|late|link|locked|src\//, "count only: no file names");
 });
 
-test("incomplete: a changed route file not understood is 'unparsed'; a changed route body not read is counted as a route", () => {
+// detect-gap 30 Dec (automated review 14:22, fail closed): this test used to let the dynamic_path entry pass as checked;
+// now EVERY coverage reason outside COVERAGE_OK in a changed file is a route not checked (one per entry, not per file)
+test("incomplete: changed routes not understood are counted per entry (unparsed_export and dynamic_path alike); a changed route body not read is counted as a route", () => {
   const m = MAP({
     coverage: [{ file: "src/routes.js", line: 3, reason: "unparsed_export" }, { file: "src/a.js", line: 9, reason: "dynamic_path" }],
     localSkipped: [{ method: "GET", path: "/x", file: "src/a.js", line: 1, reason: "body_not_read" }],
   });
   const r = codeReportFrom("", CHANGE(["src/a.js", "src/routes.js"]), NOREAD, m);
   assert.equal(r.state, "incomplete");
-  assert.deepEqual(r.filesNotRead, [{ file: "src/routes.js", reason: "unparsed" }]);
-  assert.match(codeGapLine(r)!, /1 changed file\(s\) not read; 1 changed route\(s\) not read\./);
+  assert.deepEqual(r.filesNotRead, []);
+  assert.deepEqual(r.routesNotChecked.map((x) => x.reason), ["unparsed_export", "dynamic_path"]);
+  assert.match(codeGapLine(r)!, /1 changed route\(s\) not read; 2 changed route\(s\) the checks could not follow\./);
 });
 
 test("incomplete: a truncated change list, dropped paths and a truncated repo listing each make the run incomplete, even with 0 findings", () => {

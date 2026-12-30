@@ -10,25 +10,37 @@
  * No silent "0" (automated review 30 Dec 2026, fail-open): the result always carries a state.
  *   ok          every changed file the reader wanted was read and the change list was complete.
  *   incomplete  something in the change was not read (a file too large, past the file cap, a symlink, unreadable, a
- *               route file not understood, a route body not read), or the change list was cut (cs.truncated), or paths
- *               were dropped (cs.dropped), or git listed more files than the reader takes (listTruncated).
+ *               route body not read), a changed route was not checked (ANY coverage reason except the allowlist
+ *               COVERAGE_OK: fail closed), a changed code file no checked route reads (a helper not checked through its
+ *               callers), the time or byte budget ran out, or the change list was cut (cs.truncated), or paths were
+ *               dropped (cs.dropped), or git listed more files than the reader takes (listTruncated).
  *   failed      the checks threw: findings are 0 because nothing ran, never because the code is clean.
  * "Not read" is only what the reader SAYS it skipped. A changed test file, README, manifest or deleted file is not a
  * code file the checks wanted, so it never makes a run incomplete.
  */
 import type { ChangeSet, ResolvedRepo } from "./repo.ts";
-import { readRepoFiles, type SkippedFile } from "../mapper/files.ts";
+import { readRepoFiles, CODE_EXT, type SkippedFile } from "../mapper/files.ts";
 import { mapFiles, type LocalCheckHit, type LocalSkip, type MapResult } from "../mapper/map.ts";
 import type { CoverageReason } from "../mapper/types.ts";
 import { LOCAL_TEXT } from "../app/check-app.ts";
 import type { DetectedNoteIn } from "../report/sarif.ts";
 
 export type CodeCheckState = "ok" | "incomplete" | "failed";
-export type FileNotReadReason = SkippedFile["reason"] | "unparsed";
+export type FileNotReadReason = SkippedFile["reason"];
 
-/** coverage reasons that mean a changed route file was not understood, so its routes were never checked. */
-const UNPARSED: ReadonlySet<CoverageReason> = new Set<CoverageReason>(["unparsed_export", "mount_unresolved"]);
-const FILE_REASONS: readonly FileNotReadReason[] = ["file_too_large", "file_cap", "symlink", "unreadable", "unparsed"];
+/** Fail closed (automated review 30 Dec 2026 14:22): every coverage entry in a changed file is a route NOT checked,
+ *  except these reasons, which cannot hide one of the app's own handlers from the checks:
+ *   framework_owned  routes the framework serves itself (the Django admin site): no handler of the app's own.
+ *   over_route_cap / over_size_cap  the route was dropped from the brain SUMMARY only; it is still in the mapper's
+ *                    rows, so the local code checks read it (map.ts runs them over every row, before any cap). */
+export const COVERAGE_OK: ReadonlySet<CoverageReason> = new Set<CoverageReason>(["framework_owned", "over_route_cap", "over_size_cap"]);
+/** coverage reasons that are the reader's own skips: counted as a file not read (once per file), not as a route. */
+const READER_REASONS: ReadonlySet<string> = new Set<string>(["file_too_large", "file_cap", "symlink", "unreadable"]);
+const FILE_REASONS: readonly FileNotReadReason[] = ["file_too_large", "file_cap", "symlink", "unreadable"];
+/** Total budget for one run of the checks (read + map). Under the A2A task deadline (120 s by default). */
+export const CODE_BUDGET_MS = 90_000;
+export const CODE_BUDGET_BYTES = 256 * 1024 * 1024;
+export interface CodeBudget { ms?: number; bytes?: number }
 
 export interface CodeReport {
   state: CodeCheckState;
@@ -39,6 +51,13 @@ export interface CodeReport {
   notRead: LocalSkip[];
   /** changed files the reader skipped, one entry per file (scan-root relative). */
   filesNotRead: { file: string; reason: FileNotReadReason }[];
+  /** routes in changed files the mapper found but could not check (a coverage reason outside COVERAGE_OK), one per entry. */
+  routesNotChecked: { file: string; line: number; reason: CoverageReason; method?: string }[];
+  /** changed code files the reader read that no checked route reads (not a route file, not a followed helper): a
+   *  helper whose callers were not worked out, so its sinks were not checked through them. */
+  helpersNotChecked: string[];
+  /** the time or byte budget ran out: what was not reached is not checked. */
+  budgetExhausted: boolean;
   /** the change list was cut at MAX_CHANGED paths. */
   changeTruncated: boolean;
   /** changed paths dropped (outside the scan root through a symlink, or too long). */
@@ -55,45 +74,72 @@ const rootRelOf = (repo: ResolvedRepo) => (repo.root === repo.top ? "" : repo.ro
 export function codeReportFrom(
   rootRel: string,
   change: { paths: readonly string[]; truncated: boolean; dropped: number },
-  read: { skipped: readonly SkippedFile[]; listTruncated: boolean },
-  m: Pick<MapResult, "allRoutes" | "localChecks" | "localSkipped" | "coverage"> | null,
+  read: { skipped: readonly SkippedFile[]; listTruncated: boolean; paths?: readonly string[]; budgetExhausted?: boolean },
+  m: (Pick<MapResult, "allRoutes" | "localChecks" | "localSkipped" | "coverage"> & Partial<Pick<MapResult, "localRead" | "budgetExhausted">>) | null,
 ): CodeReport {
   const changed = new Set(change.paths.filter((p) => p.startsWith(rootRel)).map((p) => p.slice(rootRel.length)));
+  const touches = (x: { file: string; files?: readonly string[] }) => changed.has(x.file) || (x.files ?? []).some((f) => changed.has(f));
   const files = new Map<string, FileNotReadReason>();
   for (const s of read.skipped) if (changed.has(s.path) && !files.has(s.path)) files.set(s.path, s.reason);
-  for (const c of m?.coverage ?? []) if (UNPARSED.has(c.reason) && changed.has(c.file) && !files.has(c.file)) files.set(c.file, "unparsed");
+  const routesNotChecked: CodeReport["routesNotChecked"] = [];
+  for (const c of m?.coverage ?? []) {
+    if (!changed.has(c.file) || COVERAGE_OK.has(c.reason)) continue;
+    if (READER_REASONS.has(c.reason)) { if (!files.has(c.file)) files.set(c.file, c.reason as FileNotReadReason); continue; }
+    routesNotChecked.push({ file: c.file, line: c.line, reason: c.reason, ...(c.method ? { method: c.method } : {}) });
+  }
+  // a changed code file no checked route reads: its sinks were not checked through its callers
+  const helpersNotChecked: string[] = [];
+  if (m && read.paths) {
+    const reached = new Set<string>();
+    for (const x of m.localRead ?? m.allRoutes) { reached.add(x.file); for (const f of (x as { files?: string[] }).files ?? []) reached.add(f); }
+    const covered = new Set((m.coverage ?? []).map((c) => c.file));
+    for (const p of read.paths) if (changed.has(p) && CODE_EXT.test(p) && !reached.has(p) && !covered.has(p) && !files.has(p)) helpersNotChecked.push(p);
+    helpersNotChecked.sort();
+  }
   const r: CodeReport = {
     state: "ok",
-    routesInChange: m ? m.allRoutes.filter((x) => changed.has(x.file)).length : 0,
-    findings: m ? m.localChecks.filter((h) => h.kind in LOCAL_TEXT && changed.has(h.file)) : [],
-    notRead: m ? m.localSkipped.filter((s) => changed.has(s.file)) : [],
+    routesInChange: m ? (m.localRead ?? m.allRoutes).filter(touches).length : 0,
+    findings: m ? m.localChecks.filter((h) => h.kind in LOCAL_TEXT && touches(h)) : [],
+    notRead: m ? m.localSkipped.filter(touches) : [],
     filesNotRead: [...files].map(([file, reason]) => ({ file, reason })).sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0)),
+    routesNotChecked,
+    helpersNotChecked,
+    budgetExhausted: read.budgetExhausted === true || m?.budgetExhausted === true,
     changeTruncated: change.truncated === true,
     changeDropped: Math.max(0, Number(change.dropped) | 0),
     listTruncated: changed.size > 0 && read.listTruncated === true,
     rootRel,
   };
-  if (r.filesNotRead.length || r.notRead.length || r.changeTruncated || r.changeDropped || r.listTruncated) r.state = "incomplete";
+  if (r.filesNotRead.length || r.notRead.length || r.routesNotChecked.length || r.helpersNotChecked.length || r.budgetExhausted
+    || r.changeTruncated || r.changeDropped || r.listTruncated) r.state = "incomplete";
   return r;
 }
 
 /** A run that threw: state failed, nothing claimed. */
 export function failedCodeReport(rootRel: string, change?: { truncated: boolean; dropped: number }): CodeReport {
   return {
-    state: "failed", routesInChange: 0, findings: [], notRead: [], filesNotRead: [],
+    state: "failed", routesInChange: 0, findings: [], notRead: [], filesNotRead: [], routesNotChecked: [], helpersNotChecked: [], budgetExhausted: false,
     changeTruncated: change?.truncated === true, changeDropped: Math.max(0, Number(change?.dropped ?? 0) | 0), listTruncated: false, rootRel,
   };
 }
 
 /** Run the checks on `changedPaths` (top-relative, already scoped by the caller) of an ALREADY RESOLVED repo (so the
  *  MCP server's allowed roots hold: nothing is resolved again). Never throws: a failure is state "failed". */
-export async function changedCodeChecks(repo: ResolvedRepo, cs: Pick<ChangeSet, "truncated" | "dropped">, changedPaths: readonly string[]): Promise<CodeReport> {
+export async function changedCodeChecks(repo: ResolvedRepo, cs: Pick<ChangeSet, "truncated" | "dropped">, changedPaths: readonly string[], budget: CodeBudget = {}): Promise<CodeReport> {
   const rootRel = rootRelOf(repo);
   try {
     const change = { paths: changedPaths, truncated: cs.truncated, dropped: cs.dropped };
     if (!changedPaths.some((p) => p.startsWith(rootRel))) return codeReportFrom(rootRel, change, { skipped: [], listTruncated: false }, null);
-    const { files, skipped, listTruncated } = await readRepoFiles(repo);
-    return codeReportFrom(rootRel, change, { skipped, listTruncated }, mapFiles(files, skipped, listTruncated));
+    // one total budget for the read and the checks (automated review 30 Dec 14:22): past it the run is incomplete, never ok
+    const ms = Number.isFinite(budget.ms) ? Math.max(0, budget.ms!) : CODE_BUDGET_MS;
+    const maxBytes = Number.isFinite(budget.bytes) ? Math.max(0, budget.bytes!) : CODE_BUDGET_BYTES;
+    const deadline = Date.now() + ms;
+    const { files, skipped, listTruncated, budgetExhausted } = await readRepoFiles(repo, { deadline, maxBytes });
+    const paths = files.map((f) => f.path);
+    // the read stopped short: the map would see a partial repo (and spend more time), so nothing is claimed
+    if (budgetExhausted) return codeReportFrom(rootRel, change, { skipped, listTruncated, budgetExhausted: true }, null);
+    await new Promise<void>((res) => setImmediate(res)); // let a waiting deadline timer run before the synchronous map
+    return codeReportFrom(rootRel, change, { skipped, listTruncated, paths }, mapFiles(files, skipped, listTruncated, { deadline }));
   } catch {
     return failedCodeReport(rootRel, cs);
   }
@@ -123,6 +169,9 @@ export function codeGapLine(r: CodeReport): string | undefined {
   const parts: string[] = [];
   if (r.filesNotRead.length) parts.push(`${r.filesNotRead.length} changed file(s) not read`);
   if (r.notRead.length) parts.push(`${r.notRead.length} changed route(s) not read`);
+  if (r.routesNotChecked.length) parts.push(`${r.routesNotChecked.length} changed route(s) the checks could not follow`);
+  if (r.helpersNotChecked.length) parts.push(`${r.helpersNotChecked.length} changed helper file(s) not checked through their callers`);
+  if (r.budgetExhausted) parts.push("the time or size budget for one run ran out");
   if (r.changeTruncated) parts.push("the change list was cut short");
   if (r.changeDropped) parts.push(`${r.changeDropped} changed path(s) skipped (outside the scan folder or too long)`);
   if (r.listTruncated) parts.push("the repo has more files than one run reads");
@@ -160,6 +209,9 @@ export function codeJson(r: CodeReport) {
     notRead: r.notRead,
     filesNotRead: r.filesNotRead,
     notReadCounts: notReadCounts(r),
+    routesNotChecked: r.routesNotChecked,
+    helpersNotChecked: r.helpersNotChecked,
+    budgetExhausted: r.budgetExhausted,
     changeTruncated: r.changeTruncated,
     changeDropped: r.changeDropped,
     listTruncated: r.listTruncated,
@@ -181,6 +233,9 @@ export function codeMcpView(r: CodeReport, clean: (s: unknown, max?: number) => 
     more: Math.max(0, r.findings.length - maxList),
     routesNotRead: r.notRead.length,
     notReadCounts: notReadCounts(r),
+    routesNotChecked: r.routesNotChecked.length,
+    helpersNotChecked: r.helpersNotChecked.length,
+    budgetExhausted: r.budgetExhausted,
     changeTruncated: r.changeTruncated,
     changeDropped: r.changeDropped,
     listTruncated: r.listTruncated,

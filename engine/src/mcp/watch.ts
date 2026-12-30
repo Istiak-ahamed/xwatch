@@ -46,7 +46,7 @@ import type { ScopeGrant } from "../core/gate.ts";
 import type { Finding } from "../findings/state.ts";
 import { changedFiles, containPath, resolveRepo, RepoRefusal, within, type ResolvedRepo } from "./repo.ts";
 import { PACKAGE_VERSION } from "../version.ts";
-import { changedCodeChecks, codeMcpView, type CodeReport } from "./code-checks.ts";
+import { changedCodeChecks, codeMcpView, type CodeBudget, type CodeReport } from "./code-checks.ts";
 
 /** The Watch product's public name (P2-04; LATEST-BRAINSTORM §5: the product is Xtarwall). Kept in this ONE
  *  constant because the tool names are fixed as `xtarwall_*`; engine/src/brand.ts still carries the engine's
@@ -89,6 +89,9 @@ export interface WatchConfig {
   publicKey: KeyObject;
   /** optional dir (outside any scanned repo) where each run's sealed records are written, 0600. */
   ledgerDir?: string;
+  /** total time / byte budget of the local code checks on the changed routes (default CODE_BUDGET_MS / CODE_BUDGET_BYTES);
+   *  past it the code report is incomplete, never ok. */
+  codeBudget?: CodeBudget;
   warnings: string[];
 }
 
@@ -413,7 +416,7 @@ export class XtarwallWatch {
     for (const v of views) counts[v.state]++;
     // the local code checks of xtarwall_check_app on the changed routes (local only, never sent, never a Confirmed
     // finding). The same function feeds `xwatch scan`, which renders this.lastCode. Never throws: a failure is a state.
-    const code = await changedCodeChecks(repo, cs, changed);
+    const code = await changedCodeChecks(repo, cs, changed, this.cfg.codeBudget);
     this.lastCode = code;
     await this.seal(runId, "mcp.scan.finished", { scanId: runId, affected: affected.length, ...counts });
 
