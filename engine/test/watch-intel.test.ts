@@ -99,3 +99,9 @@ test("Watch fills the app profile's LEARNED surfaces (fixed-vocabulary tags only
   const dump = JSON.stringify(profiles);
   assert.ok(!dump.includes("secret-path") && !dump.includes(TARGET), "never a route or target");
 });
+
+test("DH_MCP_ALLOWED_ROOTS accepts multiple roots joined with path.delimiter", async () => {
+  const { delimiter } = await import("node:path");
+  const cfg = await loadWatchConfig({ DH_MCP_ALLOWED_ROOTS: `${tmp}${delimiter}${repo}` });
+  assert.deepEqual(cfg.allowedRoots, [tmp, repo]);
+});

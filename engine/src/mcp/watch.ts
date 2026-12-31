@@ -26,7 +26,7 @@
  */
 import { randomUUID, type KeyObject } from "node:crypto";
 import { mkdir, realpath, writeFile } from "node:fs/promises";
-import { isAbsolute, join, relative, sep } from "node:path";
+import { delimiter, isAbsolute, join, relative, sep } from "node:path";
 import { createHash } from "node:crypto";
 import { MemoryStore } from "../store/memory.ts";
 import { logAuditToStore, storeAuditToLog } from "../store/persist.ts";
@@ -158,8 +158,8 @@ export async function loadWatchConfig(env: WatchEnv, seams: { candidates?: Engin
   const ledgerDir = env.DH_MCP_LEDGER_DIR?.trim() || undefined;
   if (ledgerDir && !isAbsolute(ledgerDir)) throw new WatchConfigError("DH_MCP_LEDGER_DIR must be an absolute path");
 
-  const allowedRoots = (env.DH_MCP_ALLOWED_ROOTS ?? "").split(":").map((s) => s.trim()).filter(Boolean);
-  if (allowedRoots.some((r) => !isAbsolute(r))) throw new WatchConfigError("DH_MCP_ALLOWED_ROOTS must list absolute paths, separated by ':'");
+  const allowedRoots = (env.DH_MCP_ALLOWED_ROOTS ?? "").split(delimiter).map((s) => s.trim()).filter(Boolean);
+  if (allowedRoots.some((r) => !isAbsolute(r))) throw new WatchConfigError(`DH_MCP_ALLOWED_ROOTS must list absolute paths, separated by '${delimiter}'`);
 
   const activeConsent = !!target && env.DH_MCP_ACTIVE_CONSENT === target;
   let models: ModelSetup;
