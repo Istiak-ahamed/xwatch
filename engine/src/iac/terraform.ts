@@ -75,6 +75,7 @@ function policyDoc(body: Value): Value {
   return { k: "obj", entries: new Map([["Statement", { k: "list", items: st, line: body.line }]]), line: body.line };
 }
 
+const protoStr = (v: Value | undefined): string | undefined => str(v) ?? (v?.k === "num" ? String(v.v) : undefined);
 const refText = (v: Value | undefined): string => (v && v.k === "unknown" ? v.ref : v && v.k === "str" ? v.v : "");
 const isAssoc = (r: TfResource) => r.type === "aws_wafv2_web_acl_association" || r.type === "aws_wafregional_web_acl_association";
 const refsOf = (r: TfResource) => refText(field(r.body, "resource_arn")) + " " + refText(field(r.body, "resource_id"));
@@ -216,18 +217,18 @@ export function checkTfDir(dir: TfDir, budget: Budget): void {
         if (isFalse(a("at_rest_encryption_enabled"))) ctx.hit("XW-IAC-UNENCRYPTED-DATA", a("at_rest_encryption_enabled")!.line, id, "at_rest_encryption_enabled");
         break;
       case "aws_security_group":
-        for (const ing of items(a("ingress"))) awsRule(ing, [...strs(field(ing, "cidr_blocks")), ...strs(field(ing, "ipv6_cidr_blocks"))], str(field(ing, "protocol")), ctx, id);
+        for (const ing of items(a("ingress"))) awsRule(ing, [...strs(field(ing, "cidr_blocks")), ...strs(field(ing, "ipv6_cidr_blocks"))], protoStr(field(ing, "protocol")), ctx, id);
         // L6: `dynamic "ingress" { content { ... } }` is read as one instance of the block (its literal values)
         for (const dyn of items(a("dynamic"))) {
           if (strs(field(dyn, "__labels"))[0] !== "ingress") continue;
-          for (const ing of items(field(dyn, "content"))) awsRule(ing, [...strs(field(ing, "cidr_blocks")), ...strs(field(ing, "ipv6_cidr_blocks"))], str(field(ing, "protocol")), ctx, id);
+          for (const ing of items(field(dyn, "content"))) awsRule(ing, [...strs(field(ing, "cidr_blocks")), ...strs(field(ing, "ipv6_cidr_blocks"))], protoStr(field(ing, "protocol")), ctx, id);
         }
         break;
       case "aws_security_group_rule":
-        if (str(a("type")) === "ingress") awsRule(b, [...strs(a("cidr_blocks")), ...strs(a("ipv6_cidr_blocks"))], str(a("protocol")), ctx, id);
+        if (str(a("type")) === "ingress") awsRule(b, [...strs(a("cidr_blocks")), ...strs(a("ipv6_cidr_blocks"))], protoStr(a("protocol")), ctx, id);
         break;
       case "aws_vpc_security_group_ingress_rule":
-        awsRule(b, [...strs(a("cidr_ipv4")), ...strs(a("cidr_ipv6"))], str(a("ip_protocol")), ctx, id);
+        awsRule(b, [...strs(a("cidr_ipv4")), ...strs(a("cidr_ipv6"))], protoStr(a("ip_protocol")), ctx, id);
         break;
       case "aws_iam_policy": case "aws_iam_role_policy": case "aws_iam_user_policy": case "aws_iam_group_policy": {
         const l = wildcardStatementLine(policyValue(a("policy"), docs, budget));
