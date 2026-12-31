@@ -266,7 +266,7 @@ export async function runScan(argv: readonly string[], env: WatchEnv, io: ScanIo
       }
     }
 
-    const code = uploadFailed ? 2 : confirmed > 0 && args.failOn === "confirmed" ? 1 : 0;
+    const code = uploadFailed || !r.ledger.valid ? 2 : confirmed > 0 && args.failOn === "confirmed" ? 1 : 0;
     if (args.json) {
       const inf = infra && (infra.filesRead > 0 || infra.findings.length > 0) ? { infra: { detectedNotProven: true, filesRead: infra.filesRead, formats: infra.formats, findings: infra.findings, notUnderstood: infra.notUnderstood } } : {};
       // r.code is the MCP view (cleaned, capped); the local --json carries the full block, or none at all with
