@@ -557,7 +557,7 @@ the vendor-neutral key.
 | `DH_ORG_ID`, `DH_APPLICATION_ID` | Ledger ids (defaults `local`, `local-repo`). |
 | `DH_KEY_DIR` | Absolute key directory for a persistent ledger signing key. |
 | `DH_MCP_LEDGER_DIR` | Absolute directory (outside the repo) to also write each run's sealed chain. |
-| `DH_MCP_ALLOWED_ROOTS` | `:`-separated absolute folders that may be scanned. |
+| `DH_MCP_ALLOWED_ROOTS` | `:`-separated (`;`-separated on Windows) absolute folders that may be scanned. |
 | `XWATCH_NO_TIPS` | Set to `1` to hide the closing "When you need more" block of the check report (CLI and MCP). |
 | `XWATCH_TRUST_REPO_OWNER` | Set to `1` in a CI container whose user does not own the checkout: git's "dubious ownership" guard is lifted for that one checkout (`-c safe.directory=<its top>`); hooks, fsmonitor, external diff and filter drivers stay off. Leave it unset everywhere else. |
 | `XWATCH_CONSOLE_URL` | The console `xwatch login` signs in to (default `https://console.xtarwall.com`). https only; plain http just for localhost, 127.0.0.1 or [::1]. |

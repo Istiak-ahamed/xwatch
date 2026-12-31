@@ -22,7 +22,7 @@
       "environmentVariables": [
         {
           "name": "DH_MCP_ALLOWED_ROOTS",
-          "description": "Colon-separated absolute folders XWatch may scan (set to where your code lives).",
+          "description": "Absolute folders XWatch may scan, separated by ':' (';' on Windows). Set to where your code lives.",
           "isRequired": false,
           "format": "string"
         }
