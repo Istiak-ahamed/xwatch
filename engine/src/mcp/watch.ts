@@ -27,6 +27,7 @@
 import { randomUUID, type KeyObject } from "node:crypto";
 import { mkdir, realpath, writeFile } from "node:fs/promises";
 import { isAbsolute, join, relative, sep } from "node:path";
+import { pathToFileURL } from "node:url";
 import { createHash } from "node:crypto";
 import { MemoryStore } from "../store/memory.ts";
 import { logAuditToStore, storeAuditToLog } from "../store/persist.ts";
@@ -132,7 +133,7 @@ export async function loadWatchConfig(env: WatchEnv, seams: { candidates?: Engin
   if (!seams.candidates && env.DH_CANDIDATES) {
     if (!isAbsolute(env.DH_CANDIDATES)) throw new WatchConfigError("DH_CANDIDATES must be an absolute path");
     let mod: { default?: unknown };
-    try { mod = await import(env.DH_CANDIDATES); } catch { throw new WatchConfigError("DH_CANDIDATES module could not be loaded"); }
+    try { mod = await import(pathToFileURL(env.DH_CANDIDATES).href); } catch { throw new WatchConfigError("DH_CANDIDATES module could not be loaded"); }
     if (!Array.isArray(mod.default) || !mod.default.every(validCandidate)) {
       throw new WatchConfigError("DH_CANDIDATES must 'export default' an EngineCandidate[] (id, watches[], plan, provisioner, runner)");
     }
