@@ -10,6 +10,7 @@
  * candidate it could not summarise, so the mapper's invariant "every route summarised or listed as not understood"
  * holds. Schema v1 has no .NET framework names, so the app facts say framework "unknown".
  */
+import { first } from "../../limits.ts";
 import type { RepoFile } from "../../files.ts";
 import type { CoverageEntry, CoverageReason, FoundRoute } from "../../types.ts";
 import type { AppFacts, Method } from "../../summary-v1.ts";
@@ -19,7 +20,7 @@ import { lineAt, literalAt } from "../../source.ts";
 import { prepareCs, bracketTable, splitTop, skipWs, skipWsBack, condIn } from "./source.ts";
 import type { CsSource } from "./source.ts";
 import { readCsproj, netDepTags, netDetected, netAppFacts, NET_RATE_PKGS } from "./manifest.ts";
-import { netHandlerFacts, validatedTypes, attrsOf, NET_RATE_ANYWHERE, NET_GLOBAL_RATE } from "./facts.ts";
+import { netHandlerFacts, policyName, validatedTypes, attrsOf, NET_RATE_ANYWHERE, NET_GLOBAL_RATE } from "./facts.ts";
 import type { NetSignals } from "./facts.ts";
 
 export interface NetMapResult {
@@ -542,7 +543,9 @@ export function mapDotnet(files: RepoFile[]): NetMapResult {
   }
 
   const validated = new Set<string>();
-  const adminPolicies = new Set<string>();
+  const adminPolicies = new Set<string>(), loosePolicies = new Set<string>(), knownPolicies = new Set<string>();
+  const constText = new Map<string, string[]>(), constName = new Map<string, string[]>();
+  for (const f of cs) for (const k of f.src.code.matchAll(/\bconst\s+string\s+(\w{1,200})\s*=\s*"([^"\n]{1,200})"/g)) { constText.set(k[1]!, first([...(constText.get(k[1]!) ?? []), k[2]!], 20)); constName.set(k[2]!, first([...(constName.get(k[2]!) ?? []), k[1]!], 20)); }
   let weak = "";
   for (const f of cs) {
     const m = f.src.masked;
@@ -550,9 +553,13 @@ export function mapDotnet(files: RepoFile[]): NetMapResult {
     for (const p of m.matchAll(/\bAdd(?:Policy)\s*\(/g)) {
       const o = p.index! + p[0].length - 1;
       const args = splitTop(m, f.pair, o);
-      const nm = args && args.length ? argLiteral(f, args[0]) : null;
-      if (nm === null) continue;
+      const first = args && args.length ? argLiteral(f, args[0]) ?? policyName(f.src.code.slice(args[0].start, args[0].end)) : null;
       const body = f.src.code.slice(o, f.pair[o] + 1);
+      if (first === null) { if (LOOSE_POLICY.test(body)) loosePolicies.add(""); continue; }
+      // the same policy may be asked for by its text or by the constant that holds the text
+      const names = [first, ...(constText.get(first) ?? []), ...(constName.get(first) ?? [])], nm = first;
+      for (const n of names) knownPolicies.add(n);
+      if (LOOSE_POLICY.test(body) && !/\bRequire(?:AuthenticatedUser|Role|Claim|UserName)\s*\(/.test(body)) for (const n of names) loosePolicies.add(n);
       if (/\bRequireRole\s*\(|\bRequireClaim\s*\(\s*(ClaimTypes\s*\.\s*Role|"role")/.test(body) || /admin|owner|superuser|staff/i.test(nm)) adminPolicies.add(nm);
     }
     // middleware and global filters MAY guard every route: they only block a "none"
@@ -585,7 +592,10 @@ export function mapDotnet(files: RepoFile[]): NetMapResult {
       note(ctrlGuard, f.project, condIn(f.src, x.index!, x.index! + 1) || LOOSE_POLICY.test(args) ? "weak" : "guard");
     }
   }
-  const appGuard = (proj: string, controllers: boolean): { globalGuard: boolean; globalWeak: string } => {
+  // `app.MapControllers().AllowAnonymous()`: every [Authorize] on a controller is switched off
+  const openAll = new Set(cs.filter((f) => /\bMapControllers\s*\(\s*\)[^;]{0,400}?\.\s*AllowAnonymous\s*\(/.test(f.src.masked)).map((f) => f.project));
+  const appGuard = (proj: string, controllers: boolean): { globalGuard: boolean; globalWeak: string; openAll?: boolean } => {
+    if (controllers && openAll.has(proj)) return { globalGuard: false, globalWeak: "", openAll: true };
     const own = [fallback.get(proj), controllers ? ctrlGuard.get(proj) : undefined];
     if (own.includes("guard") && !own.includes("weak")) return { globalGuard: true, globalWeak: "" };
     const elsewhere = own.includes("weak") || fallback.size > 0 || (controllers && ctrlGuard.size > 0);
@@ -596,13 +606,14 @@ export function mapDotnet(files: RepoFile[]): NetMapResult {
   const sig: NetSignals = { globalRateLimit: globalRate, rateLimitAnywhere, minimalValidation: /\bAddValidation\s*\(/.test(allCode), supabaseData: app.dataStore === "supabase" };
 
   const emit = (f: CsFile, line: number, method: Method, path: string, handler: Wrap, wrap: Wrap, bodyKnown: boolean,
-    o: { globalGuard: boolean; globalWeak: string; baseUnknown: boolean; apiController: boolean }, anyMethod = false) => {
+    o: { globalGuard: boolean; globalWeak: string; openAll?: boolean; baseUnknown: boolean; apiController: boolean }, anyMethod = false) => {
+    if (o.openAll) wrap = { ...wrap, code: wrap.code + "\n.AllowAnonymous()", masked: wrap.masked + "\n.AllowAnonymous()" };
     const segments = segmentsOf(path);
     const shape = shapeOf(segments);
     const facts = netHandlerFacts({
       method, shape, segments, code: handler.code, masked: handler.masked, wrapCode: wrap.code, wrapMasked: wrap.masked,
       weakMasked: weak + o.globalWeak + (wrap.weak ?? "") + (handler.weak ?? ""), cond: !!(wrap.cond || handler.cond),
-      globalGuard: o.globalGuard, baseUnknown: o.baseUnknown, apiController: o.apiController, bodyKnown, params: paramNames(segments), validated, adminPolicies,
+      globalGuard: o.globalGuard, baseUnknown: o.baseUnknown, apiController: o.apiController, bodyKnown, params: paramNames(segments), validated, adminPolicies, loosePolicies, knownPolicies,
     }, sig);
     found.push({ file: f.path, line, method, segments, code: handler.code, masked: handler.masked, wrappers: "", imports: f.usings, bodyKnown, facts, lang: "dotnet", ...(anyMethod ? { anyMethod } : {}) });
   };

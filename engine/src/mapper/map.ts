@@ -37,6 +37,10 @@ import { prepareCs } from "./lang/dotnet/source.ts";
 import { prepareRust } from "./lang/rust/source.ts";
 import { mapRust } from "./lang/rust/index.ts";
 import type { RepoSignals } from "./facts.ts";
+import { JsGuards } from "./jsguard.ts";
+import { filledByCaller } from "./doubt.ts";
+import { EVERYBODY, NO_APP_CODE, watched } from "./limits.ts";
+import { doubting, holds } from "./flow.ts";
 import type { CoverageEntry, FoundRoute, HandleEntry } from "./types.ts";
 import type { AppSummary, RouteFacts } from "./summary-v1.ts";
 import { DEPS, LIMITS, METHODS } from "./summary-v1.ts";
@@ -109,6 +113,11 @@ export function packFramework(files: RepoFile[], pack: "python" | "jvm" | "go" |
 
 export class MapperInvariantError extends Error {}
 
+/** never a way in for everyone: someone else's account, or a part of the app strangers have no business in. */
+const NOT_A_WAY_IN = /^(?::|\[|\{|\*|<)|^(?:admins?|internal|staff|superadmin|backoffice|ops|manage|management|webhooks?|hooks?|callbacks?|private|system)$/i;
+/** a path that ENDS in a way in; anything after it (`/login/history`, `/users/register-device`) is a route like any other. */
+const WAY_IN = /\/(?:log-?in|sign-?in|sign-?up|register|forgot-?password|password\/(?:forgot|email)|reset-?password|password\/reset)\/?$/i;
+
 function skippedToCoverage(s: SkippedFile): CoverageEntry {
   return { file: s.path, line: 0, reason: s.reason };
 }
@@ -124,6 +133,7 @@ export function mapFiles(allFiles: RepoFile[], skipped: SkippedFile[] = [], list
   // the JS finders see only JS / TS and their manifests; a language pack reads its own files (a Next.js or Express app
   // next to a Python backend keeps exactly the facts it had alone)
   const files = allFiles.filter((f) => !PY_ONLY.test(f.path) && !JVM_ONLY.test(f.path) && !GO_ONLY.test(f.path) && !PHP_ONLY.test(f.path) && !RS_ONLY.test(f.path) && !NET_ONLY.test(f.path) && !RB_ONLY.test(f.path));
+  const jsGap = listTruncated || skipped.some((s) => !s.aside && /\.(?:[cm]?[jt]s|[jt]sx)$/.test(s.path) && !NO_APP_CODE.test(s.path));
   const cacheMap = new Map<string, Source>();
   const cache = (f: RepoFile) => {
     let s = cacheMap.get(f.path);
@@ -133,14 +143,23 @@ export function mapFiles(allFiles: RepoFile[], skipped: SkippedFile[] = [], list
   const pkg = readPackages(files);
   const lay = layout(files, pkg);
   const jsApp = detectApp(files, pkg, lay);
-  const py = mapPython(allFiles);
-  const jvm = mapJvm(allFiles);
-  const go = mapGo(allFiles);
-  const rs = mapRust(allFiles); // self-safe: on a throw it lists the .rs files as coverage, other packs untouched
+  const unread = (ext: RegExp) => listTruncated || skipped.some((s) => !s.aside && ext.test(s.path) && !NO_APP_CODE.test(s.path));
+  /** reads one language. Code left out (a limit, a file not read) may fill or open what a check relies on, so nothing of
+   *  that language is called protected then (limits.ts). */
+  const careful = <T extends { found: FoundRoute[] }>(lang: "python" | "go" | "php" | "ruby" | "jvm" | "rust" | "dotnet", ext: RegExp, read: () => T): T => {
+    const gap = unread(ext), names = gap ? new Set([EVERYBODY]) : lang === "python" || lang === "go" || lang === "php" || lang === "ruby" ? filledByCaller(allFiles, lang) : new Set<string>();
+    const r = watched(() => doubting(names, read));
+    if (gap || r.cut || names.has(EVERYBODY)) for (const x of r.value.found) if (x.facts && x.facts.guard !== "none") x.facts.guard = "unknown";
+    return r.value;
+  };
+  const py = careful("python", /\.py$/, () => mapPython(allFiles));
+  const jvm = careful("jvm", /\.(?:java|kt|kts)$/, () => mapJvm(allFiles));
+  const go = careful("go", /\.go$/, () => mapGo(allFiles));
+  const rs = careful("rust", /\.rs$/, () => mapRust(allFiles)); // self-safe: on a throw it lists the .rs files as coverage, other packs untouched
   // a pack that throws becomes coverage entries for its own files; JS / Python / other packs are untouched
-  const php = runPack("php", allFiles, /\.php$/, () => mapPhp(allFiles));
-  const net = runPack("net", allFiles, /\.cs$/, () => mapDotnet(allFiles));
-  const rb = runPack("ruby", allFiles, /\.rb$/, () => mapRuby(allFiles));
+  const php = runPack("php", allFiles, /\.php$/, () => careful("php", /\.php$/, () => mapPhp(allFiles)));
+  const net = runPack("net", allFiles, /\.cs$/, () => careful("dotnet", /\.cs$/, () => mapDotnet(allFiles)));
+  const rb = runPack("ruby", allFiles, /\.rb$/, () => careful("ruby", /\.rb$/, () => mapRuby(allFiles)));
   // a JS framework wins the app facts; then a Python app's, then a JVM app's, then a Go app's, then a PHP app's, then a Rust app's, then a .NET app's, then a Ruby app's (framework "unknown" on schema v1)
   const pack = py.app ?? jvm.app ?? go.app ?? php.app ?? rs.app ?? net.app ?? rb.app;
   const packName = py.app ? "python" : jvm.app ? "jvm" : go.app ? "go" : php.app ? "php" : rs.app ? "rust" : net.app ? "dotnet" : rb.app ? "ruby" : null;
@@ -181,7 +200,7 @@ export function mapFiles(allFiles: RepoFile[], skipped: SkippedFile[] = [], list
     }
   }
   if (lay.express || lay.hono || lay.fastify) {
-    const d = findNode(files, cache);
+    const d = findNode(files, cache, jsGap);
     found.push(...d.found); uncovered.push(...d.uncovered);
     nodeSignals = { globalGuard: d.signals.globalGuard, globalRateLimit: nodeSignals.globalRateLimit || d.signals.globalRateLimit };
   }
@@ -203,9 +222,19 @@ export function mapFiles(allFiles: RepoFile[], skipped: SkippedFile[] = [], list
   };
 
   // facts, then a stable order: (file, line, method)
+  const jsByPath = new Map(files.map((f) => [f.path, f]));
+  const js = new JsGuards(jsByPath, new Set(jsByPath.keys()), cache, jsGap);
   const rows = found.map((r) => {
     const shape = shapeOf(r.segments);
-    const facts = r.facts ?? handlerFacts({ method: r.method, shape, code: r.code, masked: r.masked, wrappers: r.wrappers, imports: r.imports, bodyKnown: r.bodyKnown, segments: r.segments }, sig);
+    const help = r.facts || !r.bodyKnown ? null : js.flowOf(r);
+    const facts = r.facts ?? handlerFacts({ above: r.above, trusted: r.trusted, flow: help?.flow, method: r.method, shape, code: r.code, masked: r.masked, wrappers: r.wrappers, imports: r.imports, bodyKnown: r.bodyKnown, segments: r.segments }, sig);
+    // sign-in checked by a helper of the repo the handler calls first (JS / TS only)
+    if (help && (facts.guard === "none" || facts.guard === "unknown")) {
+      if (help.found && holds(r.code, r.masked, "js", "handler", help.flow)) facts.guard = "session";
+      else if (help.found || help.weak) facts.guard = "unknown";
+    }
+    // the way in itself (sign in, sign up, "I forgot my password") cannot ask for a sign-in: never called unprotected
+    if (facts.guard === "none" && r.method === "POST" && WAY_IN.test("/" + r.segments.join("/")) && !r.segments.some((x) => NOT_A_WAY_IN.test(x) || x.includes(":"))) facts.guard = "unknown";
     return { r, shape: shape.slice(0, LIMITS.maxTagsPerRoute), facts };
   });
   rows.sort((a, b) => (a.r.file < b.r.file ? -1 : a.r.file > b.r.file ? 1 : 0) || a.r.line - b.r.line
@@ -333,7 +362,7 @@ export function mapFiles(allFiles: RepoFile[], skipped: SkippedFile[] = [], list
     const hf = helperFile(hp, hl);
     row.hf = hf;
     const s = handlerSinks(code, masked, hl, hf ?? (unprepared.has(`${hl}:${hp}`) ? { code: "", masked: "", blind: true, unreadable: true }
-      : (byPathText(hp)?.length ?? 0) > 4 * 256 * 1024 ? { code: "", masked: "", blind: true, raw: byPathText(hp) } : undefined));
+      : (byPathText(hp)?.length ?? 0) > 4 * 256 * 1024 ? { code: "", masked: "", blind: true, raw: byPathText(hp) } : undefined), { typed: x.r.typed, scalars: x.r.scalars });
     if (s.skipped) local.skipped.push({ ...at, reason: s.skipped });
     const kinds = new Map<SinkKind, { weak: boolean; guardAt?: number }>(s.hits.map((h) => [h.kind, { weak: h.weak === true, guardAt: h.guardAt }]));
     if (!x.r.lang && buildsSqlFromInput(code, masked)) kinds.set("sql_concat", { weak: false });

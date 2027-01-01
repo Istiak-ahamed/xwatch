@@ -8,6 +8,8 @@
  * could not summarise, so the invariant "every route summarised or listed as not understood" holds. Schema v1 has no
  * PHP framework names, so the app facts say framework "unknown".
  */
+import { first } from "../../limits.ts";
+import { holds } from "../../flow.ts";
 import type { RepoFile } from "../../files.ts";
 import type { CoverageEntry, CoverageReason, FoundRoute } from "../../types.ts";
 import type { AppFacts, Method } from "../../summary-v1.ts";
@@ -208,11 +210,12 @@ export function classifyMw(name: string, aliases: Map<string, string>): MwKind {
   const param = colon < 0 ? "" : name.slice(colon + 1);
   const short = base.split("\\").pop()!;
   const aliased = aliases.get(base);
-  if (aliased !== undefined) return classifyClass(aliased.split("\\").pop()!, param);
+  const ofClass = (cls: string): MwKind => (aliases.get(READ_CLASS + cls) as MwKind | undefined) ?? classifyClass(cls, param);
+  if (aliased !== undefined) return ofClass(aliased.split("\\").pop()!);
   switch (base) {
     case "auth": return /^admin$/i.test(param) ? "admin" : "session";
     case "auth.basic": case "auth.basic.once": case "verified": case "password.confirm": case "abilities": case "ability": return "session";
-    case "can": return allAdmin(param) ? "admin" : "session";
+    case "can": if (aliases.has(OPEN_RULE + param.split(",")[0]!.trim()) || aliases.has(OPEN_RULE + "*")) return "maybe"; return allAdmin(param) ? "admin" : "session";
     // spatie/laravel-permission's documented aliases
     case "role": case "roles": return allAdmin(param) ? "admin" : "session";
     case "permission": case "role_or_permission": return "session";
@@ -221,8 +224,80 @@ export function classifyMw(name: string, aliases: Map<string, string>): MwKind {
     case "guest": case "web": case "api": case "bindings": case "cache.headers": case "precognitive": case "auth.session": case "json": return "clear";
     case "signed": return "maybe";
   }
-  if (/^[A-Z]/.test(short)) return classifyClass(short, param);
+  if (/^[A-Z]/.test(short)) return ofClass(short);
   return "maybe";
+}
+
+/** key prefix in the alias map for what the app's own middleware class was read to do (its code beats its name). */
+const READ_CLASS = "\u0000class:";
+/** key prefix for a middleware group of the app and the names in it, one per line (`web` and `api` are read on their own). */
+const GROUP = "\u0000group:";
+/** key prefix for a Gate rule or policy method that is also asked for visitors who are not signed in (`?User $user`). */
+const OPEN_RULE = "\u0000open:";
+function openRules(pf: PhpFile, aliases: Map<string, string>): void {
+  const m = pf.src.masked, c = pf.src.code, GUEST = /^\s*(?:\?\s*[\w\\]+|null\s*\|\s*[\w\\]+|[\w\\]+\s*\|\s*null)\s*\$\w+|^\s*[\w\\]*\s*\$\w+\s*=\s*null\b/;
+  for (const x of m.matchAll(/\bGate::(define|before|after)\s*\(/g)) {
+    const at = x.index! + x[0].length, fn = /\b(?:function|fn)\s*\(/.exec(m.slice(at, at + 300));
+    if (!fn || !GUEST.test(m.slice(at + fn.index + fn[0].length, at + fn.index + fn[0].length + 120))) continue;
+    aliases.set(OPEN_RULE + (x[1] === "define" ? /^\s*["']([\w.: -]{1,80})["']/.exec(c.slice(at, at + 100))?.[1] ?? "*" : "*"), "1");
+  }
+  if (/Policy\.php$/.test(pf.path)) for (const x of m.matchAll(/\bfunction\s+(\w{1,80})\s*\(/g)) {
+    if (!GUEST.test(m.slice(x.index! + x[0].length, x.index! + x[0].length + 120))) continue;
+    aliases.set(OPEN_RULE + (x[1] === "before" ? "*" : x[1]!), "1");
+    aliases.set(OPEN_RULE + x[1]!.replace(/([a-z])([A-Z])/g, "$1-$2").toLowerCase(), "1");
+  }
+}
+const NO_USER = /\bHTTP_UNAUTHORIZED\b|\b401\b|\bAuthenticationException\b|->unauthenticated\s*\(/;
+/** What the app's own middleware does in `handle()`: "session" when every way to `$next` passes a 401 for a caller who is
+ *  not known (`abort_unless($request->user(), 401)`; an earlier way in only behind a checked signature), "maybe" when a
+ *  class with a sign-in name lets callers through without one. undefined = nothing read: the name decides as before. */
+export function readMiddleware(cls: string, masked: string, code: string): MwKind | undefined {
+  // Laravel's own `Authenticate` with its refusal written again: an empty `unauthenticated()` lets everybody on
+  for (const x of masked.matchAll(/\bfunction\s+(?:unauthenticated|authenticate)\s*\([^(){}]{0,300}\)\s*(?::\s*[\w\\|?]+\s*)?\{/g)) {
+    let k = x.index! + x[0].length, d = 1, own = "";
+    for (; k < masked.length && d > 0 && own.length < 16_384; k++) { if (masked[k] === "{") d++; else if (masked[k] === "}") { if (--d === 1) own += "{}"; } else if (d === 1) own += masked[k]; }
+    if (!/\bthrow\b|\babort\s*\(|\bparent::\w+\s*\(/.test(own) || /\bif\s*\([^;]*\)\s*(?:throw|abort|parent)/.test(own)) return "maybe";
+  }
+  const h = /\bfunction\s+handle\s*\(/.exec(masked);
+  if (!h) return undefined;
+  const open = masked.indexOf("{", h.index);
+  if (open < 0) return undefined;
+  let d = 0, end = open;
+  for (; end < masked.length && end < open + 16_384; end++) { if (masked[end] === "{") d++; else if (masked[end] === "}" && --d === 0) break; }
+  if (d !== 0) return undefined;
+  // nobody unknown gets to `$next`: not past a wrong token only, a flag, a mode, a caught refusal, or after the fact
+  const enforce = new Set<string>(), distrust = new Set<string>();
+  // `$this->authenticate($request, $guards)`: a method of the class itself counts when its own code lets no stranger return
+  for (const x of [...masked.slice(h.index, end).matchAll(/\$this->(\w+)\s*\(/g)].slice(0, 12)) {
+    const m = new RegExp(`\\bfunction\\s+${x[1]}\\s*\\(`).exec(masked), o = m ? masked.indexOf("{", m.index) : -1;
+    if (!m || o < 0) { distrust.add(x[1]!); continue; }
+    let k = o, n = 0;
+    for (; k < masked.length && k < o + 16_384; k++) { if (masked[k] === "{") n++; else if (masked[k] === "}" && --n === 0) break; }
+    (n === 0 && holds(code.slice(m.index, k + 1), masked.slice(m.index, k + 1), "php", "filter") ? enforce : distrust).add(x[1]!);
+  }
+  const held = holds(code.slice(h.index, end + 1), masked.slice(h.index, end + 1), "php", "gate", { enforce, distrust });
+  if (held && enforce.size && !/\bparent::/.test(masked.slice(h.index, end))) return "session";
+  // a class whose name alone would be trusted (`Authenticate`) is not, when its own code lets callers through
+  const byName = !/^(?:clear|rate|maybe)$/.test(classifyClass(cls, ""));
+  const named = /Auth|Login|SignedIn|Session|Member/.test(cls);
+  let checked = false, depth = 0, passes = 0;
+  const conds: string[] = [];
+  for (const t of masked.slice(open + 1, end).matchAll(/[{}]|\$next\s*\(|\bparent::handle\s*\(|\babort_(?:unless|if)\s*\(|\babort\s*\(|\bthrow\b|\breturn\s+response\b/g)) {
+    const at = open + 1 + t.index!;
+    if (t[0] === "{") { const ls = Math.max(masked.lastIndexOf(";", at), masked.lastIndexOf("}", at), masked.lastIndexOf("{", at - 1)); conds.push(masked.slice(ls + 1, at)); depth++; continue; }
+    if (t[0] === "}") { conds.pop(); depth--; continue; }
+    if (t[0].startsWith("parent")) return undefined;
+    if (t[0].startsWith("$next")) {
+      passes++;
+      if ((!checked || !held) && !(depth === 1 && /^\s*if\s*\([^!]*\bhasValid\w*Signature\w*\s*\(/.test(conds[0]))) return named || byName ? "maybe" : undefined;
+      continue;
+    }
+    const semi = masked.indexOf(";", at);
+    if (!NO_USER.test(code.slice(at, semi < 0 ? end : Math.min(semi, end)))) continue;
+    if (depth === 0 && !/^abort\s*\(/.test(t[0])) checked = checked || /user\s*\(|\bAuth::|\bauth\s*\(|===|hash_equals|->get\s*\(|header\s*\(|bearerToken/.test(masked.slice(at, semi));
+    else if (depth === 1 && /^\s*if\s*\(\s*!|^\s*if\b[^=]*===?\s*null|Auth::guest/.test(conds[0]) && /user\b|[tT]oken|Auth::|auth\s*\(|[kK]ey/.test(conds[0])) checked = true;
+  }
+  return checked && held && passes > 0 ? "session" : (named || byName || checked) && passes > 0 ? "maybe" : undefined;
 }
 
 /** middleware names in an argument: literals, arrays, X::class, X::class.':param'; anything else is "?". */
@@ -250,7 +325,7 @@ interface Guards { kinds: GuardKind[]; weak: boolean; rate: boolean; rateUnknown
 const NO_GUARDS: Guards = { kinds: [], weak: false, rate: false, rateUnknown: false, policy: false };
 function applyNames(g: Guards, names: string[], aliases: Map<string, string>): Guards {
   const out = { ...g, kinds: [...g.kinds] };
-  for (const n of names) {
+  for (const n of names.flatMap((x) => aliases.get(GROUP + x)?.split("\n") ?? [x])) {
     const k = classifyMw(n, aliases);
     if (k === "rate") out.rate = true;
     else if (k !== "clear") out.kinds.push(k);
@@ -437,7 +512,7 @@ export function mapPhp(files: RepoFile[]): PhpMapResult {
     }
     if (boot) {
       const bm = boot.src.masked;
-      for (const a of bm.matchAll(/->(alias|append|prepend|use|web|api|appendToGroup|prependToGroup|throttleApi)\s*\(/g)) {
+      for (const a of bm.matchAll(/->(alias|append|prepend|use|web|api|group|appendToGroup|prependToGroup|throttleApi)\s*\(/g)) {
         const open = a.index! + a[0].length - 1;
         const args = splitArgs(boot.src, open) ?? [];
         if (a[1] === "throttleApi") { apiThrottle = true; continue; }
@@ -445,15 +520,34 @@ export function mapPhp(files: RepoFile[]): PhpMapResult {
         if (a[1] === "append" || a[1] === "prepend" || a[1] === "use") { for (const x of args) globalNames.push(...mwNames(boot, x)); continue; }
         if (a[1] === "web" || a[1] === "api") { for (const x of args) { const n = named(boot, x); groups.set(a[1], [...(groups.get(a[1]) ?? []), ...mwNames(boot, n ? n[1] : x)]); } continue; }
         const gname = args[0] ? litOf(boot, args[0]) : null;
-        if (gname && args[1]) groups.set(gname, [...(groups.get(gname) ?? []), ...mwNames(boot, args[1])]);
+        if (gname && args[1]) groups.set(gname, [...(a[1] === "group" ? [] : groups.get(gname) ?? []), ...mwNames(boot, args[1])]);
       }
+    }
+    // a group is what these lists say, unless some code changes it at run time
+    const changed = [...pfs.values()].some((pf) => /\b(?:middlewareGroup|removeFromGroup|replaceInGroup|removeMiddlewareFromGroup|flushMiddlewareGroups|setMiddlewareGroups)\s*\(/.test(pf.src.masked));
+    for (const [n, names] of groups) if (!/^(?:web|api)$/.test(n)) {
+      const all = (l: string[], d: number): string[] => l.flatMap((x) => groups.has(x) && !/^(?:web|api)$/.test(x) ? d > 3 ? ["?"] : all(groups.get(x)!, d + 1) : [x]);
+      if (!aliases.has(n)) aliases.set(GROUP + n, changed ? "?" : all(names, 0).join("\n") || "web");
+    }
+    // what the app's own middleware classes do, read from their code
+    const twice = new Set<string>();
+    for (const pf of pfs.values()) {
+      openRules(pf, aliases);
+      if (!/\/Middleware\//.test(pf.path)) continue;
+      const cls = pf.path.split("/").pop()!.replace(/\.php$/, "");
+      const k = readMiddleware(cls, pf.src.masked, pf.src.code);
+      if (twice.has(cls)) aliases.delete(READ_CLASS + cls); // two classes of one name: neither is used
+      else if (k) aliases.set(READ_CLASS + cls, k);
+      twice.add(cls);
     }
     if (globalNames.some((n) => { const k = classifyMw(n, aliases); return k !== "clear" && k !== "rate"; })) sig.globalWeak = true;
     const groupGuards = (name: string): Guards => {
       let g = applyNames(NO_GUARDS, groups.get(name) ?? [], aliases);
       // a group we cannot see (Laravel 11 keeps web / api inside the framework) never says "no rate limit"
       if (name === "api") g = { ...g, rate: g.rate || apiThrottle, rateUnknown: !kernel && !apiThrottle };
-      g = { ...g, kinds: g.kinds.filter((k) => k !== "session" && k !== "admin" && k !== "api_key"), weak: g.weak || g.kinds.some((k) => k !== "clear") };
+      // Laravel 11: `withRouting(api: ...)` puts the file into the group `api`, and the group is written out in the same file
+      const wired = !!boot && !kernel && !changed && groups.has(name) && new RegExp(`\\bwithRouting\\s*\\([^()]*\\b${name}\\s*:`).test(boot.src.masked);
+      if (!wired) g = { ...g, kinds: g.kinds.filter((k) => k !== "session" && k !== "admin" && k !== "api_key"), weak: g.weak || g.kinds.some((k) => k !== "clear") };
       return g;
     };
 
@@ -467,12 +561,25 @@ export function mapPhp(files: RepoFile[]): PhpMapResult {
     const includeTarget = (pf: PhpFile, s: Span): string | null => {
       const t = pf.src.code.slice(s.start, s.end).trim().replace(/;$/, "").trim();
       let m = /^base_path\s*\(\s*(['"])([^'"\n]{1,300})\1\s*\)$/.exec(t);
-      if (m) return normPath(root + m[2]);
+      if (m && !(m[1] === '"' && m[2].includes("$"))) return normPath(root + m[2]);
       m = /^(dirname\s*\(\s*)?__DIR__\s*\)?\s*\.\s*(['"])([^'"\n]{1,300})\2$/.exec(t);
       if (m) return normPath((m[1] ? dirOf(dirOf(pf.path)) : dirOf(pf.path)) + "/" + m[3]);
       return null;
     };
 
+    /** route files whose name is put together at run time (`base_path(sprintf('routes/%s.main.php', $type))`,
+     *  `base_path("routes/{$type}.php")`): every file of the repo's routes/ folder the fixed parts fit. The parts must name
+     *  the folder and the ending, with one word in each gap; the group's prefix and middleware are the ones written here. */
+    const includePattern = (pf: PhpFile, s: Span): string[] => {
+      const t = pf.src.code.slice(s.start, s.end).trim();
+      const f = /^base_path\s*\(\s*(?:sprintf\s*\(\s*'([^'\n]{1,200})'\s*,[^()]*\)|"([^"\n]{1,200})"|'([^'\n]{1,200})'\s*\.\s*\$\w+\s*\.\s*'([^'\n]{1,200})')\s*\)$/.exec(t);
+      if (!f) return [];
+      const shape = f[1] !== undefined ? f[1].replace(/%s/g, "\u0001") : f[2] !== undefined ? f[2].replace(/\{\$\w+\}|\$\w+/g, "\u0001") : `${f[3]}\u0001${f[4]}`;
+      const parts = shape.split("\u0001");
+      if (parts.length < 2 || parts.length > 4 || !/^\/?routes\//.test(parts[0]) || !/\.php$/.test(parts[parts.length - 1])) return [];
+      const re = new RegExp(`^${parts.map((x) => x.replace(/^\//, "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("[\\w-]+")}$`);
+      return first([...pfs.keys()].filter((p) => p.startsWith(root + "routes/") && re.test(p.slice(root.length))), 16);
+    };
     /** false = not walked (not in the repo, a cycle, or too deep): the caller lists the include. */
     const walkFile = (path: string, ctx: Ctx): boolean => {
       const pf = pfs.get(path);
@@ -748,6 +855,8 @@ export function mapPhp(files: RepoFile[]): PhpMapResult {
         }
         if (/^\s*(?:static\s+)?fn\b/.test(bt)) { walk(pf, body.start, body.end, { ...ctx, depth: ctx.depth + 1 }); return; }
         const target = includeTarget(pf, body);
+        const several = target ? [] : includePattern(pf, body);
+        if (several.length) { for (const p of several) if (!walkFile(p, { ...ctx, depth: ctx.depth + 1 })) cover(pf.path, line, "mount_unresolved"); return; }
         if (!target || !walkFile(target, { ...ctx, depth: ctx.depth + 1 })) cover(pf.path, line, "mount_unresolved");
         return;
       }

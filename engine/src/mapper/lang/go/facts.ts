@@ -9,6 +9,7 @@
  * (SQL `WHERE user_id = $2`, `ON CONFLICT`, `"X-API-Key"`, `Role != "admin"`) are tested on `code` (strings kept).
  * Nothing matched is ever copied out.
  */
+import { proof, provenKind } from "../../flow.ts";
 import type { Method, Segment, Touch, Tri, AuthKind } from "../../summary-v1.ts";
 import { TOUCHES } from "../../summary-v1.ts";
 import type { HandlerFacts } from "../../facts.ts";
@@ -34,6 +35,8 @@ export interface GoHandler {
   bodyKnown: boolean;
   /** identity of the resolved handler: the body facts are worked out once per handler, not once per route. */
   bodyRef?: object;
+  /** the helpers called in a text that lose the error of a verifying call: their answer proves nobody. */
+  losers?: (masked: string) => Set<string>;
 }
 
 export interface GoSignals {
@@ -62,7 +65,7 @@ const ADMIN_ROLE = /\bRole\s*(==|!=)\s*"(admin|owner|superadmin)"|"(admin|owner|
 const APIKEY_NAMED = /\b(RequireAPIKey|requireAPIKey|RequireApiKey|requireApiKey|APIKeyAuth|apiKeyAuth|ApiKeyAuth|VerifyAPIKey|verifyAPIKey|CheckAPIKey|checkAPIKey|ValidateAPIKey|validateAPIKey)\b|\bkeyauth\.New\s*\(|\bmiddleware\.KeyAuth\w*\s*\(/;
 const SESSION_NAMED = /\b(RequireAuth|requireAuth|AuthRequired|authRequired|RequireUser|requireUser|RequireLogin|requireLogin|LoginRequired|loginRequired|RequireSession|requireSession|EnsureAuth\w*|ensureAuth\w*|MustAuth\w*|mustAuth\w*|Authenticated|IsAuthenticated|isAuthenticated|WithAuth|withAuth|AuthMiddleware|authMiddleware|JWTMiddleware|jwtMiddleware|VerifyToken|verifyToken|VerifyJWT|verifyJWT)\b|\bjwtauth\.Authenticator\w*\s*\(?|\bechojwt\.(JWT|WithConfig)\s*\(|\bmiddleware\.JWT\w*\s*\(|\bjwtware\.New\s*\(|\bgin\.BasicAuth\w*\s*\(|\bmiddleware\.BasicAuth\w*\s*\(|\bbasicauth\.New\s*\(|\.MiddlewareFunc\s*\(\s*\)/;
 /** after an `if` header: the block denies (401 / 403 written, aborted, an error returned). */
-const DENY = /\bStatusUnauthorized\b|\bStatusForbidden\b|\b40[13]\b|\bAbortWithStatus\w*\s*\(|\bErrUnauthorized\b|\bErrForbidden\b|\bNewHTTPError\s*\(/;
+const DENY = /\bStatusUnauthorized\b|\bStatusForbidden\b|\b40[13]\b|\bAbortWithStatus\w*\s*\(|\bErrUnauthorized\b|\bErrForbidden\b|\bNewHTTPError\s*\(|\bcodes\.(Unauthenticated|PermissionDenied)\b|\bCode(Unauthenticated|PermissionDenied)\b/;
 /** Anything that MAY be a sign-in check: blocks a "none". */
 const AUTHISH_WRAP = /\b\w*(auth|Auth|login|Login|session|Session|token|Token|verify|Verify|permission|Permission|role|Role|guard|Guard|protect|Protect|admin|Admin|jwt|JWT|user|User|secure|Secure|key|Key|Bearer|bearer|claims|Claims|access|Access)\w*\b/;
 const AUTHISH_BODY = /\b\w*(auth|Auth|login|Login|session|Session|token|Token|jwt|JWT|verify|Verify|permission|Permission|role|Role|guard|Guard|protect|Protect|admin|Admin|claims|Claims|principal|Principal|currentUser|CurrentUser|UserFrom|userFrom|FromContext)\w*\s*\(|\.Context\(\)\.Value\s*\(|\b(c|ctx)\.(Get|MustGet|Locals|GetString|Value)\s*\(|\.Header\.Get\s*\(|\.GetHeader\s*\(|\.Cookie\s*\(|\.BasicAuth\s*\(|\b40[13]\b|\bStatus(Unauthorized|Forbidden)\b/;
@@ -110,7 +113,7 @@ export function goWrapPart(posMasked: string, posCode: string, weak: string, cle
 }
 
 interface BodyPart {
-  sig: boolean; admin: boolean; apikey: boolean; session: boolean; authish: boolean;
+  sig: boolean; admin: boolean; apikey: boolean; session: boolean; held: AuthKind | null; authish: boolean;
   money: boolean; credits: boolean; ai: boolean; personal: boolean; dbAccess: boolean; creds: boolean; upload: boolean;
   ownerYes: boolean; ownerMention: boolean; paramRead: boolean; supaFrom: boolean; validates: boolean; readsInput: boolean;
   rate: boolean; idemp: boolean;
@@ -132,6 +135,7 @@ function bodyPart(h: GoHandler): BodyPart {
     session: SESSION_NAMED.test(masked) || inCheck(masked, code, (m) => ROLE_CALL.test(m))
       || (JWT_PARSE.test(masked) && inCheck(masked, code, (m) => /\berr\b|\.Valid\b/.test(m)))
       || (ids.size > 0 && inCheck(masked, code, (m) => hasId(m))),
+    held: null,
     authish: AUTHISH_BODY.test(masked) || ADMIN_ATTR.test(masked) || ROLE_CALL.test(masked) || JWT_PARSE.test(masked),
     money: MONEY_CALL.test(masked) || (stripeImported && stripeSubCall(masked, h.imports)),
     credits: CREDITS.test(masked),
@@ -149,6 +153,8 @@ function bodyPart(h: GoHandler): BodyPart {
     rate: RATE.test(masked),
     idemp: IDEMP.test(code),
   };
+  const proven = b.sig || b.admin || b.apikey || b.session ? proof(code, masked, "go", "handler", { distrust: h.losers?.(masked) ?? new Set() }) : null;
+  b.held = proven === null ? null : provenKind(proven, b.sig ? "signature" : b.admin ? "admin" : b.apikey ? "api_key" : "session");
   if (h.bodyRef) bodyMemo.set(h.bodyRef, b);
   return b;
 }
@@ -159,11 +165,11 @@ export function goHandlerFacts(h: GoHandler, sig: GoSignals, wrap?: WrapPart): H
   const tags = new Set(h.shape.filter((s) => s.startsWith("lit:")).map((s) => s.slice(4)));
 
   let guard: AuthKind = "unknown";
-  if (b.sig || w.sig) guard = "signature";
-  else if (b.admin || w.admin) guard = "admin";
-  else if (b.apikey || w.apikey) guard = "api_key";
-  else if (b.session || w.session) guard = "session";
-  else if (h.bodyKnown && !w.weak && !w.authish && !b.authish) guard = "none";
+  if (b.held === "signature" || w.sig) guard = "signature";
+  else if (b.held === "admin" || w.admin) guard = "admin";
+  else if (b.held === "api_key" || w.apikey) guard = "api_key";
+  else if (b.held === "session" || w.session) guard = "session";
+  else if (h.bodyKnown && !b.sig && !b.admin && !b.apikey && !b.session && !w.weak && !w.authish && !b.authish) guard = "none";
 
   const t = new Set<Touch>();
   if (b.money || tags.has("billing")) t.add("money");

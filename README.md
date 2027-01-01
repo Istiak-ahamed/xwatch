@@ -486,7 +486,7 @@ same name never hides a value. Library imports are not followed. Not followed ac
 same-package classes, Rust modules and method calls on an instance created in the handler
 (`repo = new Repo(); repo.find(id)`).
 
-Known gaps (0.2.13):
+Known gaps (0.2.14):
 - **PHP names in another case are listed, not followed.** PHP matches class, function and method names in any case. A
   call written in another case than the declaration (`new pinger($h)`, `Run_Ping($h)` or `PINGER::Run($h)` for a
   `class Pinger` / `function run_ping`) is listed under "Not assessed" (calls_unread), so check it by hand.
@@ -706,7 +706,7 @@ What goes in: exactly what the terminal shows for that run, nothing hidden and n
 finding with its fix steps, file and line; for `scan`, the Confirmed findings (the terminal shows the others as counts).
 No file contents, code, secrets, proof-of-concept or captured evidence go into any export. Exports also carry, as
 labels, where each result came from (`origin`: local check, offline public check or brain), the repo id below and, for
-proven results, the proof's sha256 digest. Routes listed as "Not assessed" are not exported. `scan --sarif` and
+proven results, the proof's sha256 digest. Routes listed as "Not assessed" are never exported as findings; SARIF alone carries them as notes of the run and as two counts. `scan --sarif` and
 `scan --format sarif` write the same code-scanning run, so use one (`--format sarif` supersedes `--sarif`); giving both is
 refused.
 

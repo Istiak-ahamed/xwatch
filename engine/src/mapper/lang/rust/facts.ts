@@ -200,6 +200,78 @@ function strip(masked: string, rs: [number, number][]): string {
   return a.join("");
 }
 
+/** The signature is not looked at: nothing in this text proves who sent the token. */
+const UNSIGNED = /\binsecure_disable_signature_validation\s*\(|\b(?:dangerous_)?insecure_decode\w*\b|\bdecode_unverified\b|\bdangerous_unsafe_decode\b/;
+/** the end of the block that opens at or after `from`, and whether what is in it refuses or leaves. */
+function block(masked: string, from: number): { end: number; refuses: boolean; text: string } {
+  const s = masked.indexOf("{", from);
+  let e = s, d = 0;
+  for (; s >= 0 && e < masked.length && e < s + 4_000; e++) { if (masked[e] === "{") d++; else if (masked[e] === "}" && --d === 0) break; }
+  const text = s < 0 || masked[e] !== "}" ? "" : masked.slice(s, e + 1);
+  return { end: e, text, refuses: /\breturn\b|\bErr\s*\((?![^()]*\)\s*=>)|\bpanic!/.test(text) || DENY.test(text) };
+}
+/** the `else` behind the block that closes at `b`: does it refuse or leave? */
+function elseRefuses(masked: string, b: number): boolean { return /^\}\s*else\s*\{/.test(masked.slice(b, b + 40)) && block(masked, b + 1).refuses; }
+/** `match result { Ok(..) => .., Err(..) => .. }`: does the failing arm (or `_`) refuse or leave? */
+function matchRefuses(masked: string, from: number): boolean {
+  const { text } = block(masked, from), at = /(?:\bErr\s*\([^()]*\)|[,{}]\s*_)\s*(?:if\b[^=]{0,200})?=>/.exec(text);
+  if (!at) return false;
+  const arm = text.slice(at.index + at[0].length), next = /\b(?:Ok|Err)\s*\([^()]*\)\s*=>/.exec(arm);
+  const own = next ? arm.slice(0, next.index) : arm;
+  return /\breturn\b|\bErr\s*\(|\bpanic!/.test(own) || DENY.test(own);
+}
+/** `checked?` or `checked.map_err(|e| ..)?`. Walked once from the name on, each bracket counted: one pattern for the whole chain takes exponential time on a hostile file. */
+function asksWithMark(text: string, n: string): boolean {
+  let left = 20_000;
+  for (const m of text.matchAll(new RegExp(`(?<![\\w.!])${n}\\b`, "g"))) {
+    let i = m.index! + m[0].length;
+    for (; left > 0; left--) {
+      while (/\s/.test(text[i] ?? "")) { i++; left--; }
+      if (text[i] === "?") return true;
+      const call = /^\.\s{0,20}\w{1,80}\s{0,20}\(/.exec(text.slice(i, i + 130));
+      if (!call) break;
+      i += call[0].length;
+      for (let d = 1; d > 0 && i < text.length && left > 0; i++, left--) { const c = text[i]; if (c === "(") d++; else if (c === ")") d--; else if (c === ";") { left--; break; } }
+      if (text[i - 1] !== ")") break;
+    }
+    if (left <= 0) return false;   // too much to read: not asked, so the check is not believed
+  }
+  return false;
+}
+/** `let checked = decode(..);`: is there no place behind it where a failure of it refuses or leaves? Looking is not enough. */
+function unasked(lead: string, rest: string, after: string): boolean {
+  const n = /^let\s+(?:mut\s+)?(\w+)\s*(?::[^=]{0,200})?=(?:[^=]|$)/.exec(lead)?.[1];
+  if (!n || /\?\s*$|\?\s*\.|\b(?:unwrap|expect)\s*\(/.test(rest)) return false;
+  if (new RegExp(`\\breturn\\s+${n}\\b|\\b${n}\\s*\\.\\s*(?:unwrap|expect)\\s*\\(`).test(after) || asksWithMark(after, n)) return false;
+  let looks = 0;
+  for (const x of after.matchAll(new RegExp(`\\b(if|match)\\b([^{};]{0,300}(?<![\\w.])${n}\\b[^{};]{0,300})\\{`, "g"))) {
+    if (++looks > 20) return true;
+    const open = x.index! + x[0].length - 1;
+    if (x[1] === "match") { if (matchRefuses(after, open)) return false; continue; }
+    const good = /\bis_ok\s*\(|\blet\s+Ok\b|^\s*\w+\s*$/.test(x[2]!) !== /!\s*\w+(?:\.is_ok\s*\(\s*\))?\s*$/.test(x[2]!), b = block(after, open);
+    if (good ? elseRefuses(after, b.end) || /\breturn\b|\bnext\b/.test(b.text) : b.refuses) return false;
+  }
+  return true;
+}
+/** verifying calls whose failure is lost: `let _ = decode(..);`, `.unwrap_or_default()`, `decode(..).ok();`, and an
+ *  `if let Ok(..) = decode(..) { .. }` without an `else` that refuses or returns, and a result that gets a name and is never asked. */
+function lostChecks(masked: string): [number, number][] {
+  const out: [number, number][] = [];
+  for (const m of masked.matchAll(/\b(?:decode|verify\w{0,30}|validate\w{0,30})\s*(?:::\s*<[^<>]{0,100}>\s*)?\(/g)) {
+    let s = m.index!, e = s + m[0].length, d = 1;
+    while (s > 0 && m.index! - s < 200 && !/[;{}]/.test(masked[s - 1]!)) s--;
+    for (; e < masked.length && e < m.index! + 2_000; e++) { const c = masked[e]!; if (c === "(" || c === "[") d++; else if (c === ")" || c === "]") d--; else if (d <= 0 && (c === ";" || c === "{" || c === "}")) break; }
+    const lead = masked.slice(s, m.index!).trim(), rest = masked.slice(m.index!, e);
+    if (/^if\s+let\s+Ok\s*\(/.test(lead)) {
+      let b = e, k = 0;
+      for (; b < masked.length && b < e + 4_000; b++) { if (masked[b] === "{") k++; else if (masked[b] === "}" && --k === 0) break; }
+      if (!/\breturn\b|\bnext\b|\?\s*;/.test(masked.slice(e, b)) && !elseRefuses(masked, b)) out.push([s, e]);
+    } else if (masked[e] === "{" && /(?:^|=\s*)match$/.test(lead)) { if (!matchRefuses(masked, e)) out.push([s, e]);
+    } else if (masked[e] === ";" && (/^let\s+_\s*=/.test(lead) || /\.\s*unwrap_or(?:_default|_else)?\s*\(/.test(rest) || (/^(?:[\w:]*::)?$/.test(lead) && !/\?\s*$|\bunwrap\s*\(|\bexpect\s*\(/.test(rest)) || unasked(lead, rest, masked.slice(e, e + 20_000)))) out.push([s, e]);
+  }
+  return out;
+}
+
 /** A sign-in check in the handler body: an `if` whose condition reads credentials and whose block denies, an
  *  `.ok_or(UNAUTHORIZED)?`, or a decode / verify call. Admin when the condition checks an admin role. A deny that runs only
  *  when the credential is present (inside `if let Some(..)`), or a presence-only test (`is_none()` / `is_empty()` with
@@ -208,6 +280,9 @@ export function bodyChecks(masked: string, code: string): "admin" | "api_key" | 
   let out: "admin" | "api_key" | "session" | null = null;
   const rank = { session: 1, api_key: 2, admin: 3 } as const;
   const put = (k: "admin" | "api_key" | "session") => { if (!out || rank[k] > rank[out]) out = k; };
+  if (UNSIGNED.test(masked)) return null;
+  const lost = lostChecks(masked);
+  if (lost.length) { code = strip(code, lost); masked = strip(masked, lost); }
   const opt = optionalRegions(masked);
   const inOpt = regionCursor(opt);
   const verifies = VERIFY.test(masked);
@@ -245,6 +320,8 @@ export function classifyGuardBody(masked: string, code: string): WrapKind {
   const mayReject = rejects || /\bErr\s*\(/.test(masked);
   if (/\.uri\s*\(\s*\)|\.path\s*\(\s*\)|\.method\s*\(\s*\)|\bmatch_info\s*\(/.test(masked)) return authish || mayReject ? "maybe" : "clear";
   if (authish && rejects) {
+    if (UNSIGNED.test(masked)) return "maybe";
+    masked = strip(masked, lostChecks(masked));
     // optional auth: every deny sits inside `if let Some(..)` / `if let Ok(..)` on the credential (a request without it passes)
     if (!DENY.test(strip(masked, optionalRegions(masked)))) return "maybe";
     // presence only: the denies test is_none() / is_empty() and nothing anywhere verifies, decodes or compares

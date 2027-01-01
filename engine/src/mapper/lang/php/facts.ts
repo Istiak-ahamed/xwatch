@@ -6,6 +6,8 @@
  * Inputs are comment-free code (strings kept) and the same text with strings blanked (masked). Every regex here is
  * linear on hostile input: no nested or overlapping quantifiers, bounded repeats. Nothing matched is ever copied out.
  */
+import { reached } from "../../limits.ts";
+import { proof, provenKind } from "../../flow.ts";
 import type { Method, Segment, Touch, Tri, AuthKind } from "../../summary-v1.ts";
 import { TOUCHES } from "../../summary-v1.ts";
 import type { HandlerFacts } from "../../facts.ts";
@@ -185,7 +187,7 @@ export function phpCheck(masked: string, code: string, hit: (condMasked: string,
   for (const m of masked.matchAll(/\b(if|elseif|abort_if|abort_unless|throw_if|throw_unless)\s*\(/g)) {
     const open = m.index! + m[0].length - 1;
     const close = closeOf(t, open);
-    if (close < 0 || close - open > COND_MAX) continue;
+    if (close < 0 || close - open > COND_MAX) { if (close >= 0) reached(); continue; }
     const isIf = m[1] === "if" || m[1] === "elseif";
     const ce = isIf ? close - 1 : firstArgEnd(masked, t, open, close);
     if (!hit(masked.slice(open, ce), code.slice(open, ce))) continue;
@@ -232,11 +234,14 @@ export function phpHandlerFacts(h: PhpHandler, sig: PhpSignals): HandlerFacts {
   const b = h.scan ?? scanBody(h.code, h.masked);
 
   let guard: AuthKind = "unknown";
-  if (k.has("signature") || b.signature) guard = "signature";
-  else if (k.has("admin") || b.admin) guard = "admin";
-  else if (k.has("api_key") || b.apiKey) guard = "api_key";
-  else if (k.has("session") || b.session) guard = "session";
-  else if (h.bodyKnown && !k.has("maybe") && !h.weak && !sig.globalWeak && !b.authish) guard = "none";
+  const inside = b.signature || b.admin || b.apiKey || b.session;
+  const proven = inside ? proof(h.code, h.masked, "php") : null;
+  const held = proven === null ? null : provenKind(proven, b.signature ? "signature" : b.admin ? "admin" : b.apiKey ? "api_key" : "session");
+  if (k.has("signature") || held === "signature") guard = "signature";
+  else if (k.has("admin") || held === "admin") guard = "admin";
+  else if (k.has("api_key") || held === "api_key") guard = "api_key";
+  else if (k.has("session") || held === "session") guard = "session";
+  else if (h.bodyKnown && !inside && !k.has("maybe") && !h.weak && !sig.globalWeak && !b.authish) guard = "none";
 
   const t = new Set<Touch>();
   if (b.money || tags.has("billing")) t.add("money");

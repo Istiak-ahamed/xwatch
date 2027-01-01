@@ -7,6 +7,7 @@
  * matched is ever copied out. Every regex is static (never built from repo text) and has only bounded or disjoint
  * quantifiers, so it stays linear on hostile input.
  */
+import { holds } from "../../flow.ts";
 import type { AuthKind, Method, Segment, Touch, Tri } from "../../summary-v1.ts";
 import { TOUCHES } from "../../summary-v1.ts";
 import type { HandlerFacts } from "../../facts.ts";
@@ -19,8 +20,8 @@ export interface RbGuard { kind: GuardKind; weak: boolean }
 const SIG = /\bconstruct_event\b|\bsecure_compare\b|\bverify_(?:webhook\w{0,40}|\w{0,40}signature)\b|\bvalid_signature\?|\bWebhook\.verify\b|\bverify_header\b/;
 const ADMIN_NAMED = /(?<![:\w])(?:authenticate_admin(?:_user)?!|require_admin!?|admin_required!?|admin_only!?|ensure_admin!?|check_admin!?|authorize_admin!?|verify_admin!?|require_superuser!?)(?![\w:])/;
 const APIKEY_NAMED = /(?<![:\w])(?:authenticate_api_key!?|require_api_key!?|verify_api_key!?|check_api_key!?|authenticate_with_api_key!?)(?![\w:])/;
-const SESSION_NAMED = /(?<![:\w])(?:authenticate_[a-z]\w{0,40}!|authenticate!|require_login|require_user!?|require_authentication|login_required|require_signed_in|require_sign_in|ensure_signed_in|ensure_logged_in|require_logged_in|doorkeeper_authorize!|authenticate_or_request_with_http_(?:basic|token|digest)|request_http_basic_authentication)(?![\w:])/;
-const SESSION_HIT = /\b(?:current_[a-z]\w{0,30}|user_signed_in\?|signed_in\?|logged_in\?|authenticated\?|warden)\b|\bCurrent\.(?:user|session)\b|\bsession\s*\[/;
+const SESSION_NAMED = /(?<![:\w])(?:authenticate_[a-z]\w{0,40}!|authenticate!|require_login|require_user!?|require_authentication|login_required|require_signed_in|require_sign_in|ensure_signed_in|ensure_logged_in|require_logged_in(?:_(?:user|member|account))?|doorkeeper_authorize!|authenticate_or_request_with_http_(?:basic|token|digest)|request_http_basic_authentication)(?![\w:])/;
+const SESSION_HIT = /\b(?:current_[a-z]\w{0,30}|user_signed_in\?|signed_in\?|logged_in\?|authenticated\?|warden)(?!\w)|\b[A-Z]\w*\.current\.logged\?|\bCurrent\.(?:user|session)\b|\bsession\s*\[/;
 const ADMIN_HIT = /\badmin\?|\bis_admin\b|\bsuperuser\?|\bstaff\?|\bhas_role\?\s*\(?\s*:(?:admin|owner|superadmin)\b/;
 const ADMIN_ROLE = /\brole\s*==\s*["':](?:admin|owner|superadmin)\b/;
 const APIKEY_HIT = /x-api-key|http_x_api_key|\bapi_key\b/i;
@@ -109,7 +110,7 @@ export function namedKind(name: string): GuardKind | null {
   if (/^(?:authenticate_admin(?:_user)?!?|require_admin!?|admin_required!?|admin_only!?|ensure_admin!?|check_admin!?|authorize_admin!?|verify_admin!?|require_superuser!?)$/.test(name)) return "admin";
   if (/^(?:authenticate_api_key!?|require_api_key!?|verify_api_key!?|check_api_key!?|authenticate_with_api_key!?)$/.test(name)) return "api_key";
   if (/^verify_\w{0,40}signature!?$|^verify_webhook\w{0,40}$/.test(name)) return "signature";
-  if (/^(?:authenticate_[a-z]\w{0,40}!|authenticate!|require_login|require_user!?|require_authentication|login_required|require_signed_in|require_sign_in|ensure_signed_in|ensure_logged_in|require_logged_in|doorkeeper_authorize!)$/.test(name)) return "session";
+  if (/^(?:authenticate_[a-z]\w{0,40}!|authenticate!|require_login|require_user!?|require_authentication|login_required|require_signed_in|require_sign_in|ensure_signed_in|ensure_logged_in|require_logged_in(?:_(?:user|member|account))?|doorkeeper_authorize!)$/.test(name)) return "session";
   return null;
 }
 
@@ -189,7 +190,7 @@ export function rbHandlerFacts(h: RbHandler, sig: RbSignals): HandlerFacts {
   const def = /^(\s*def[ \t]+(?:self\.)?)([A-Za-z_]\w*[!?]?)/.exec(h.masked);
   const unname = (x: string) => (def ? x.slice(0, def[1].length) + "_".repeat(def[2].length) + x.slice(def[0].length) : x);
   const own = classifyText(unname(h.masked), unname(h.code));
-  if (own !== "clear") all.push({ kind: own, weak: own === "maybe" });
+  if (own !== "clear") all.push({ kind: own, weak: own === "maybe" || !holds(h.code, unname(h.masked), "ruby") });
   let best: GuardKind = "clear";
   for (const g of all) if (!g.weak && g.kind !== "maybe" && STRENGTH[g.kind] > STRENGTH[best]) best = g.kind;
 

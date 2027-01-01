@@ -6,6 +6,7 @@
  * Inputs are comment-free code (`*Code`, strings kept) and the same text with strings blanked (`*Masked`). Nothing
  * matched is ever copied out.
  */
+import { proof, provenKind } from "../../flow.ts";
 import type { Method, Segment, Touch, Tri, AuthKind } from "../../summary-v1.ts";
 import { TOUCHES } from "../../summary-v1.ts";
 import type { HandlerFacts } from "../../facts.ts";
@@ -38,12 +39,16 @@ export interface PyHandler {
   params: string[];
   /** names of the repo's request-model classes (pydantic BaseModel, DRF serializers, marshmallow schemas). */
   models: ReadonlySet<string>;
+  /** dependencies in the signature whose own code does not refuse a stranger, whatever they are called. */
+  hollow?: string[];
 }
 
 /** A resolved dependency: a security scheme (session / api_key), something that cannot be a sign-in check (clear), or
  *  anything else (maybe: blocks a "none", never gives a guard). */
 export type DepKind = "session" | "api_key" | "maybe" | "clear";
-export interface DepRef { kind: DepKind; param: string | null; name: string }
+/** `scheme`: FastAPI's own reader of a credential (`HTTPBearer()`, `APIKeyHeader(...)`). It answers 401 when none was sent
+ *  and takes any text for one, so it is no check; the handler may check what it hands over. */
+export interface DepRef { kind: DepKind; param: string | null; name: string; scheme?: boolean }
 
 export interface PySignals {
   /** a guard that runs before every route (Django LoginRequiredMiddleware, a DRF default permission, an app-wide hook). */
@@ -62,8 +67,12 @@ const ADMIN_NAMED = /\b(IsAdminUser|staff_member_required|superuser_required|adm
 /** attribute reads: they count only as a CHECK (an if/elif/assert that denies, a decorator, a permission method). */
 const ADMIN_ATTR = /\b(is_superuser|is_staff|is_admin)\b|\bhas_role\s*\(/;
 const ADMIN_ROLE = /\brole\b["']?\s*[\])]?\s*(==|!=)\s*(["'])(admin|owner|superadmin)\2/;
-const APIKEY_NAMED = /\b(APIKeyHeader|APIKeyQuery|APIKeyCookie|HasAPIKey|require_api_key|verify_api_key|check_api_key|validate_api_key|api_key_auth|get_api_key)\b/;
-const SESSION_NAMED = /\b(login_required|jwt_required|auth_required|token_required|fresh_jwt_required|verify_jwt_in_request|LoginRequiredMixin|IsAuthenticated|get_current_user|get_current_active_user|current_active_user|require_user|require_login|requires_auth|HTTPBearer|OAuth2PasswordBearer|HTTPBasic|UserPassesTestMixin|user_passes_test)\b|\bfastapi_users\.current_user\s*\(|\bDepends\s*\(\s*(get_)?current_\w*\s*\)/;
+const APIKEY_NAMED = /\b(HasAPIKey|require_api_key|verify_api_key|check_api_key|validate_api_key|api_key_auth|get_api_key)\b/;
+const SESSION_NAMED = /\b(login_required|jwt_required|auth_required|token_required|fresh_jwt_required|verify_jwt_in_request|LoginRequiredMixin|IsAuthenticated|get_current_user|get_current_active_user|current_active_user|require_user|require_login|requires_auth|UserPassesTestMixin|user_passes_test)\b|\bfastapi_users\.current_user\s*\(|\bDepends\s*\(\s*(get_)?current_\w*\s*\)/;
+/** the refusal is for people who are NOT signed in. `if closed or request.user.is_authenticated: return 403` (a sign-up
+ *  page) turns away the signed-in ones and guards nothing. */
+const NOT_SIGNED_IN = /\bnot\s+\(?\s*(?:request\.user|current_user)\.is_authenticated\b|\.is_authenticated\s*(?:is|==)\s*False\b/;
+const SIGNED_IN_ASSERT = /^[ \t]*assert[ \t]+(?:request\.user|current_user)\.is_authenticated\b/m;
 const SESSION_ATTR = /\b(request\.user|current_user)\.is_authenticated\b/;
 /** after an if/elif header: the branch denies (abort, raise, 401/403, redirect to sign-in). */
 const DENY = /\babort\s*\(|\braise\b|\bHttpResponseForbidden\b|\bPermissionDenied\b|\bredirect\s*\(|\bredirect_to_login\s*\(|\bHTTP_40[13]\w*|\breturn\b[^\n]*\b40[13]\b/;
@@ -109,6 +118,16 @@ export function modelClasses(masked: string): string[] {
   return out;
 }
 
+/** the check a text names, whether it holds or not. */
+function positive(masked: string, scan: string, method: Method, sessionDep: boolean, apiKeyDep: boolean): AuthKind | null {
+  if (SIG.test(masked)) return "signature";
+  if (ADMIN_NAMED.test(masked) || inCheck(masked, scan, (m, c) => ADMIN_ATTR.test(m) || ADMIN_ROLE.test(c)) || permissionMethod(masked)) return "admin";
+  if (APIKEY_NAMED.test(masked) || apiKeyDep || inCheck(masked, scan, (m, c) => /(["'])x-api-key\1/i.test(c) || /\b(x_)?api_?key\b/i.test(m))) return "api_key";
+  if (SESSION_NAMED.test(neutralOptional(masked, method)) || sessionDep || inCheck(masked, scan, (m) => SESSION_ATTR.test(m) && NOT_SIGNED_IN.test(m)) || SIGNED_IN_ASSERT.test(masked)
+    || (method !== "GET" && /\bIsAuthenticatedOrReadOnly\b/.test(masked))) return "session";
+  return null;
+}
+
 export function pyHandlerFacts(h: PyHandler, sig: PySignals, drfView: boolean): HandlerFacts {
   const scan = h.code + "\n" + h.wrapCode;
   const maskedScan = h.masked + "\n" + h.wrapMasked;
@@ -128,13 +147,23 @@ export function pyHandlerFacts(h: PyHandler, sig: PySignals, drfView: boolean): 
   const body = unname(h.masked);
   const gMasked = body + "\n" + h.wrapMasked;
   const gScan = unname(h.code) + "\n" + h.wrapCode;
-  const neutral = neutralOptional(gMasked, h.method);
+  const own_ = unname(h.code);
+  // first what stands around the handler alone, then with its body: a check inside the body counts only when it stands in
+  // the way of the work (flow.ts)
+  // (the signature with its `Depends(...)` belongs to what stands around it; a dependency read and found hollow does not)
+  const sigEnd = signatureOf(h.masked).length + (own ? own.index + own[0].length : 0);
+  let head = body.slice(0, own ? sigEnd : 0);
+  for (const n of h.hollow ?? []) head = head.split(n).join("_".repeat(n.length));
+  const around = positive(head + "\n" + h.wrapMasked, gScan.slice(0, own ? sigEnd : 0) + "\n" + h.wrapCode, h.method, sessionDep, apiKeyDep);
+  // Flask: `if not session.get("user_id"): abort(401)`. Only the way the handler goes on can make it a check
+  const asksSession = !/\bsession\b/.test(signatureOf(body)) && inCheck(body, own_, (m) => /\bsession\s*(?:\[|\.get\s*\()|\bin\s+session\b/.test(m));
+  const inside = positive(head + body.slice(head.length) + "\n" + h.wrapMasked, gScan, h.method, sessionDep, apiKeyDep) ?? (h.deps.some((d) => d.scheme) || asksSession ? "session" : null);
   let guard: AuthKind = "unknown";
-  if (SIG.test(gMasked)) guard = "signature";
-  else if (ADMIN_NAMED.test(gMasked) || inCheck(gMasked, gScan, (m, c) => ADMIN_ATTR.test(m) || ADMIN_ROLE.test(c)) || permissionMethod(gMasked)) guard = "admin";
-  else if (APIKEY_NAMED.test(gMasked) || apiKeyDep || inCheck(gMasked, gScan, (m, c) => /(["'])x-api-key\1/i.test(c) || /\b(x_)?api_?key\b/i.test(m))) guard = "api_key";
-  else if (SESSION_NAMED.test(neutral) || sessionDep || inCheck(gMasked, gScan, (m) => SESSION_ATTR.test(m))
-    || (h.method !== "GET" && /\bIsAuthenticatedOrReadOnly\b/.test(gMasked))) guard = "session";
+  const proven = inside && inside !== around ? proof(own_, body, "python") : null;
+  const kind = proven === null || !inside || inside === "none" || inside === "unknown" ? null : provenKind(proven, inside);
+  if (kind && (kind !== "session" || !around)) guard = kind;
+  else if (around) guard = around;
+  else if (inside) guard = "unknown";
   else if (ALLOW_ANY.test(h.wrapMasked) && !AUTHISH_BODY.test(body) && !ADMIN_ATTR.test(body) && !sig.globalGuard && !weakBlocks) guard = "none";
   else if (h.bodyKnown && !global && !depMaybe && !ADMIN_ATTR.test(body) && !AUTHISH_WRAP.test(h.wrapMasked) && !weakBlocks
     && !AUTHISH_WRAP.test(injected(body)) && !AUTHISH_BODY.test(body)) guard = "none";

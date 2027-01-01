@@ -10,6 +10,8 @@
  * superclass or concern not in the repo, a non-literal `only:`, an `if:` / `unless:` condition, a constraints lambda)
  * blocks a "none" and never gives a guard.
  */
+import { first } from "../../limits.ts";
+import { holds, writesSomething } from "../../flow.ts";
 import type { RepoFile } from "../../files.ts";
 import type { CoverageEntry, CoverageReason, FoundRoute } from "../../types.ts";
 import type { AppFacts, Method } from "../../summary-v1.ts";
@@ -164,12 +166,12 @@ function parseVal(rf: RbFile, a: number, b: number, depth = 0): Val {
   const l = literalAt(rf.src, a) as RbLiteral | null;
   if (l && l.start === a && l.end === b) {
     if (l.hasExpr) return { t: "dyn", raw: head };
-    if (l.kind === "words" || l.kind === "symbols") return { t: "list", v: l.value.split(/\s+/).filter(Boolean).slice(0, 200) };
+    if (l.kind === "words" || l.kind === "symbols") return { t: "list", v: first(l.value.split(/\s+/).filter(Boolean), 200) };
     if (l.kind === "str") return { t: "str", v: l.value };
     return { t: "dyn", raw: head };
   }
   if (m[a] === "[" && m[b - 1] === "]" && depth < 4) {
-    const items = splitTop(m, a + 1, b - 1).slice(0, 200).map((s) => parseVal(rf, s.start, s.end, depth + 1));
+    const items = first(splitTop(m, a + 1, b - 1), 200).map((s) => parseVal(rf, s.start, s.end, depth + 1));
     const out: string[] = [];
     for (const it of items) { if (it.t === "sym" || it.t === "str") out.push(it.v); else return { t: "dyn", raw: head }; }
     return { t: "list", v: out };
@@ -184,7 +186,7 @@ function parseArgs(rf: RbFile, from: number, to: number): Arg[] {
   while (a < to && /\s/.test(m[a])) a++;
   if (m[a] === "(") { const c = closeWithin(m, a, to); if (c > 0 && m.slice(c, to).trim() === "") { a++; to = c - 1; } }
   const out: Arg[] = [];
-  for (const s of splitTop(m, a, to).slice(0, 64)) {
+  for (const s of first(splitTop(m, a, to), 64)) {
     let p = s.start;
     while (p < s.end && /\s/.test(m[p])) p++;
     const head = m.slice(p, Math.min(s.end, p + 80));
@@ -358,21 +360,41 @@ function emit(ctx: Ctx, at: { file: string; line: number }, method: Method, segs
   ctx.found.push({ file: at.file, line: at.line, method, segments: segs, code: h.code, masked: h.masked, wrappers: "", imports: [], bodyKnown: h.bodyKnown, facts, lang: "ruby", ...(method === "POST" && ctx.anyAt?.has(`${at.file}:${at.line}`) ? { anyMethod: true } : {}), ...(h.sinkFile && h.sinkFile !== at.file ? { sinkFile: h.sinkFile } : {}) });
 }
 
-const DEF_KIND = new WeakMap<Def, GuardKind>();
+const DEF_KIND = new WeakMap<Def, Map<string, GuardKind>>();
+const DEF_ASKS = new WeakMap<Def, string[]>();
+const ASKS = /^[ \t]*(?:return[ \t]+unless[ \t]+)?([a-z_]\w{0,60}[?!]?)(?=[ \t]*(?:$|\())/gm;
 /** what a filter / helper def amounts to, worked out once per def. */
-function defKind(d: Def): GuardKind {
-  let k = DEF_KIND.get(d);
-  if (k === undefined) { k = bodyKind(defText(d), namedKind(d.name)); DEF_KIND.set(d, k); }
+function defKind(d: Def, find?: Find): GuardKind {
+  // the filters this one asks can be written again in another controller: the answer belongs to what the names mean HERE
+  let asks = DEF_ASKS.get(d);
+  if (!asks) { asks = [...new Set([...defText(d).masked.matchAll(ASKS)].slice(0, 40).map((x) => x[1]!))]; DEF_ASKS.set(d, asks); }
+  let kinds = DEF_KIND.get(d);
+  if (!kinds) { kinds = new Map(); DEF_KIND.set(d, kinds); }
+  if (kinds.has("open")) return "maybe"; // asks itself
+  kinds.set("open", "maybe");
+  const key = find ? asks.map((n) => { const x = find(n); return x && x !== d ? `${n}:${x === "ambiguous" ? "?" : defKind(x, find)}` : ""; }).filter(Boolean).join() + "|" : "";
+  let k = kinds.get(key);
+  if (k === undefined) { k = bodyKind(defText(d), namedKind(d.name), find); kinds.set(key, k); }
+  kinds.delete("open");
   return k;
 }
 /** A filter, callback or helper body decides (review items 7 and 8): an identity check gives its kind; a conventional
  *  guard name counts only when the body refuses the request or defers to `super`; a body that refuses without saying
  *  who is "maybe" (never "clear"); a stub or a body that never refuses is never a guard ("maybe" when guard-named). */
-function bodyKind(t: { code: string; masked: string }, named: GuardKind | null): GuardKind {
+function bodyKind(t: { code: string; masked: string }, named: GuardKind | null, find?: Find): GuardKind {
   const body = classifyText(t.masked, t.code);
-  if (STRENGTH[body] >= STRENGTH.session) return body;
-  const refuses = REFUSE.test(t.masked);
-  if (named && (refuses || /(?<![\w.:@$])super(?![\w:?!])/.test(t.masked))) return named;
+  // the name of the check is there; it counts when nobody unknown gets past the filter (flow.ts)
+  // a filter that first asks another one (`require_member` calls `require_login`): that one is read too
+  const enforce = new Set<string>();
+  if (find && body !== "clear") for (const x of [...t.masked.matchAll(ASKS)].slice(0, 40)) { const d = find(x[1]!); if (d && d !== "ambiguous" && STRENGTH[defKind(d, find)] >= STRENGTH.session) enforce.add(x[1]!); }
+  const held = holds(t.code, t.masked, "ruby", "filter", enforce.size ? { enforce } : {});
+  if (STRENGTH[body] >= STRENGTH.session) return held ? body : "maybe";
+  // `redirect_to "/login"`: the address is a string, so it is read in the text that keeps strings
+  const refuses = REFUSE.test(t.masked) || /(?<![\w.])redirect_to\s*\(?\s*["']\/?(?:[\w-]+\/){0,3}(?:log_?in|sign_?in|session\/new|sessions\/new)["']/.test(t.code);
+  if (named && ((refuses && held) || /(?<![\w.:@$])super(?![\w:?!])/.test(t.masked))) return named;
+  // `return unless require_login`, then `unless User.current.admin? ... render_403`: the filter it asks has been read and
+  // turns strangers away; "admin" only when it asks for that as well and has an answer for everybody else
+  if (named && held && enforce.size) return named === "admin" && /\badmin\?/.test(t.masked) && /\brender_40[13]\b|\bdeny_\w+|\baccess_denied\b/.test(t.masked) ? "admin" : "session";
   if (body === "maybe" || refuses || named) return "maybe";
   return "clear";
 }
@@ -380,7 +402,7 @@ function bodyKind(t: { code: string; masked: string }, named: GuardKind | null):
 /** guard helpers a body calls (bare `name` / `name!` / `name(...)` calls resolved through `find`); clear helpers are
  *  folded into the extra text (strong params, loaders). A guard helper called under a modifier or inside an `if` /
  *  `unless` / `case` block is weak. One level deep, capped. */
-function helperCalls(src: { code: string; masked: string }, find: Find, self: string): { guards: RbGuard[]; code: string; masked: string } {
+function helperCalls(src: { code: string; masked: string }, find: Find, self: string, action = false): { guards: RbGuard[]; code: string; masked: string } {
   const masked = src.masked;
   const nested = nestedIn(src.code);
   const guards: RbGuard[] = [];
@@ -394,9 +416,11 @@ function helperCalls(src: { code: string; masked: string }, find: Find, self: st
     const d = find(n);
     if (!d) continue;
     if (d === "ambiguous") { guards.push(MAYBE); continue; }
-    const k = defKind(d);
+    const k = defKind(d, find);
+    // a helper that only writes the refusal (`head :unauthorized`) does not stop the action that called it
+    const stops = !action || /[!]$/.test(n) || /\b(?:raise|throw|halt)\b/.test(defText(d).masked) || /\bperformed\?/.test(masked);
     if (k === "clear") { const t = defText(d); code += "\n" + t.code; mk += "\n" + t.masked; }
-    else guards.push({ kind: k, weak: k === "maybe" || !certainAt(masked, m.index!, n.length) || nested(m.index!) });
+    else guards.push({ kind: k, weak: k === "maybe" || !stops || !certainAt(masked, m.index!, n.length) || nested(m.index!) });
   }
   return { guards, code, masked: mk };
 }
@@ -443,7 +467,9 @@ function chainFor(ctx: Ctx, cls: ClassInfo, action: string, root: string): Chain
     c = p;
   }
   const scopes: Map<string, Def>[] = [];
-  const active = new Map<string, { weak: boolean; inline: { code: string; masked: string } | null; kind?: GuardKind }>();
+  // `own`: written in the controller itself. Only its work in front of the check is looked at: what the base class counts or
+  // notes on every request (a page counter, the age of the session) is not the work of the route
+  const active = new Map<string, { own?: boolean; weak: boolean; inline: { code: string; masked: string } | null; kind?: GuardKind }>();
   let rate = false, authz = false, authzMaybe = false, weakInclude = false, weakAll = false, dyn = 0;
   const run = (c: ClassInfo, stmts: Stmt[], depth: number, mods: Map<string, Def>[], condAll: boolean) => {
     for (const s of stmts) {
@@ -493,8 +519,12 @@ function chainFor(ctx: Ctx, cls: ClassInfo, action: string, root: string): Chain
         }
         continue;
       }
-      for (const n of names) { if (ap === "no") active.delete(n); else active.set(n, { weak: ap === "maybe", inline: null }); }
-      if (ap !== "no") for (const t of inlines) active.set(`#inline${dyn++}`, { weak: ap === "maybe", inline: t });
+      const own = c === lineage[lineage.length - 1] && depth === 0;
+      const before = h.startsWith("prepend_") && ap !== "no" ? [...active] : null; // it runs before all of these
+      if (before) active.clear();
+      for (const n of names) { if (ap === "no") active.delete(n); else active.set(n, { own, weak: ap === "maybe", inline: null }); }
+      if (ap !== "no") for (const t of inlines) active.set(`#inline${dyn++}`, { own, weak: ap === "maybe", inline: t });
+      if (before) for (const [n, a] of before) if (!active.has(n)) active.set(n, a);
     }
   };
   for (const c of lineage) { const mods: Map<string, Def>[] = []; run(c, c.stmts, 0, mods, false); scopes.push(...mods, c.defs); }
@@ -502,19 +532,21 @@ function chainFor(ctx: Ctx, cls: ClassInfo, action: string, root: string): Chain
   if (weakAll) for (const a of active.values()) a.weak = true;
   const find = (n: string): Def | null => { for (let i = scopes.length - 1; i >= 0; i--) { const d = scopes[i].get(n); if (d) return d; } return null; };
   const guards: RbGuard[] = [];
-  let extraCode = "", extraMasked = "";
+  let extraCode = "", extraMasked = "", worked = false; // a filter in front has written something: a check behind it is too late
   for (const [name, a] of active) {
     let kind: GuardKind;
     if (a.kind) kind = a.kind;
-    else if (a.inline) kind = bodyKind(a.inline, null);
+    else if (a.inline) kind = bodyKind(a.inline, null, find);
     else {
       const d = find(name);
       if (d) {
-        kind = defKind(d);
+        kind = defKind(d, find);
         if (kind === "clear") { const t = defText(d); extraCode += "\n" + t.code; extraMasked += "\n" + t.masked; }
       } else kind = namedKind(name) ?? (CLEAR_CALLBACKS.test(name) ? "clear" : "maybe");
     }
-    if (kind !== "clear") guards.push({ kind, weak: a.weak || kind === "maybe" });
+    if (kind !== "clear") guards.push({ kind, weak: a.weak || worked || kind === "maybe" });
+    const first = !a.own || a.kind || STRENGTH[kind] >= STRENGTH.session ? null : a.inline ?? find(name);
+    if (first && !worked) { const t = "file" in first ? defText(first) : first; worked = writesSomething(t.code, t.masked, "ruby"); }
   }
   if (unknown || weakInclude || authzMaybe) guards.push(MAYBE);
   return { guards, extraCode, extraMasked, rate, authz, find };
@@ -549,7 +581,7 @@ function memoFor(ctx: Ctx, cls: ClassInfo, action: string, root: string): Memo {
     const chain = chainFor(ctx, cls, action, root);
     const d = chain.find(action);
     const body = d ? defText(d) : { code: "", masked: "" };
-    m = { chain, body, bodyKnown: !!d, ...(d ? { file: d.file.path } : {}), hc: d ? helperCalls(body, chain.find, action) : { guards: [], code: "", masked: "" } };
+    m = { chain, body, bodyKnown: !!d, ...(d ? { file: d.file.path } : {}), hc: d ? helperCalls(body, chain.find, action, true) : { guards: [], code: "", masked: "" } };
     byAction.set(action, m);
   }
   return m;

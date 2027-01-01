@@ -6,6 +6,9 @@
  */
 import type { AuthKind, Method, Segment, SegmentTag, Touch, Tri } from "./summary-v1.ts";
 import { TOUCHES } from "./summary-v1.ts";
+import { proof } from "./flow.ts";
+import { provesOwner } from "./owner.ts";
+import type { FlowOptions } from "./flow.ts";
 
 /* ---------------- literal path segments -> fixed tags ---------------- */
 
@@ -61,6 +64,12 @@ export interface HandlerInput {
   imports: string[];
   /** false when the handler body lives somewhere the mapper did not read (imported controller). */
   bodyKnown: boolean;
+  /** middleware of the router or app in front of the route: may block a "none", never answers the owner question. */
+  above?: string;
+  /** the part of `wrappers` and `above` that is known to turn a stranger away (local only); absent = nothing in front is trusted. */
+  trusted?: string;
+  /** helpers of the repo the handler calls, by what they do (local only). */
+  flow?: FlowOptions;
   /** raw path segments (local only): a literal like "users" says the route serves people's records. */
   segments?: string[];
 }
@@ -103,18 +112,29 @@ const READS_INPUT = /\b(req|request)\.(json|formData|text)\s*\(|\breq\.body\b|\b
 const RATE = /\b(ratelimit|rateLimit|rateLimiter|RateLimiter|Ratelimit|limiter|slowDown|throttle|withRateLimit)\b/;
 const IDEMP = /idempotency|idempotencyKey|\bupsert\s*\(|\bonConflict\w*\s*\(|ON CONFLICT|\bprocessedEvents?\b|\bprocessed_events\b|\balreadyProcessed\b|\bisDuplicate\b|\bdedupe\w*\b/i;
 
+/** the places a framework keeps the signed-in person in. A header compared with a key that may not be set is not one of them. */
+export const PERSON_PLACE = /\b(?:req|request|ctx|c|res)\??\.(?:user\b|auth\b|session\b|locals\b|state\b)/;
+
 export function handlerFacts(h: HandlerInput, sig: RepoSignals): HandlerFacts {
-  const scan = h.code + "\n" + h.wrappers;
-  const maskedScan = h.masked + "\n" + h.wrappers;
+  const own = h.code + "\n" + h.wrappers;
+  const scan = h.above ? own + "\n" + h.above : own;
+  const maskedScan = h.masked + "\n" + h.wrappers + (h.above ? "\n" + h.above : "");
   const tags = new Set(h.shape.filter((s) => s.startsWith("lit:")).map((s) => s.slice(4)));
 
   // guard
   let guard: AuthKind = "unknown";
-  if (SIG.test(scan)) guard = "signature";
-  else if (ADMIN.test(scan)) guard = "admin";
-  else if (APIKEY.test(scan)) guard = "api_key";
-  else if (SESSION.test(scan)) guard = "session";
-  else if (h.bodyKnown && !sig.globalGuard && !AUTHISH_CALL.test(maskedScan)) guard = "none";
+  const named = (x: string): AuthKind | null => SIG.test(x) ? "signature" : ADMIN.test(x) ? "admin" : APIKEY.test(x) ? "api_key" : SESSION.test(x) ? "session" : null;
+  // a name says which check it is; it counts only where it stands in the way of the work (flow.ts), or in front of the route
+  const front = named(h.trusted ?? ""), inside = named(h.code);
+  // `if (!req.user) return 401`: no name of a check, and still one. It counts when the statements prove it
+  const plain = !inside && !front && PERSON_PLACE.test(h.masked) && /\b40[13]\b|[uU]nauthori[sz]ed|[fF]orbidden|\bredirect\b/.test(h.masked);
+  const proven = (inside && inside !== front) || plain ? proof(h.code, h.masked, "js", "handler", h.flow) : null;
+  // the kind is the one of the check that held, not of a name that stands elsewhere in the handler
+  const kind = proven === null || (plain && !PERSON_PLACE.test(proven)) ? null : inside === "session" ? inside : named(proven) ?? "session";
+  if (kind && (kind !== "session" || !front)) guard = kind;
+  else if (front) guard = front;
+  else if (!inside && !named(h.wrappers) && !named(h.above ?? "") && h.bodyKnown && !sig.globalGuard && !AUTHISH_CALL.test(maskedScan)
+    && !(/\b40[13]\b|[uU]nauthori[sz]ed|[fF]orbidden/.test(h.masked) && /\bheaders?\b|\bcookies?\b/i.test(h.masked))) guard = "none"; // it turns somebody away for what he sent: not proven, and not plainly open either
 
   // touches
   const t = new Set<Touch>();
@@ -133,7 +153,8 @@ export function handlerFacts(h: HandlerInput, sig: RepoSignals): HandlerFacts {
 
   // owner check
   let ownerCheck: Tri = "unknown";
-  if (OWNER.test(scan)) ownerCheck = "yes";
+  if (provesOwner(h.code, h.masked)) ownerCheck = "yes"; // owner.ts
+  else if (OWNER.test(own)) ownerCheck = "unknown";
   else if (h.bodyKnown && PARAM_READ.test(maskedScan) && DB_BY_ID.test(maskedScan) && !(sig.supabaseData && /\.from\s*\(/.test(maskedScan))
     && guard !== "signature" && guard !== "api_key" && guard !== "admin") ownerCheck = "no";
 
