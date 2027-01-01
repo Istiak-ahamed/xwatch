@@ -203,7 +203,7 @@ class Parser {
     else if (t.t === "id" && (t.v === "true" || t.v === "false")) { this.next(); v = { k: "bool", v: t.v === "true", line: t.line }; }
     else if (t.t === "id" && t.v === "null") { this.next(); v = { k: "null", line: t.line }; }
     else if (this.isP(t, "{")) v = this.object(depth + 1, type);
-    else if (this.isP(t, "[") && this.peek(1)?.v !== "for") v = this.array(depth + 1, type);
+    else if (this.isP(t, "[") && !(() => { let o = 1; while (this.peek(o)?.t === "nl") o++; const tk = this.peek(o); return !!tk && tk.t === "id" && tk.v === "for"; })()) v = this.array(depth + 1, type);
     if (v === null) {
       if (t.t === "nl" || (t.t === "p" && (CLOSE.has(t.v) || t.v === ","))) return { k: "unknown", ref: "", line: t.line };
       if (!(t.t === "p" && OPEN.has(t.v))) this.next();

@@ -143,6 +143,13 @@ class Parser {
   next(): Tok | undefined { this.budget.spend(); return this.toks[this.i++]; }
   skipNl(): void { while (this.peek()?.t === "nl") this.i++; }
   isP(t: Tok | undefined, v: string): boolean { return !!t && t.t === "p" && t.v === v; }
+  /** True when a `[` or `{` opens a `for` comprehension, ignoring leading newlines and string literals. */
+  startsWithFor(): boolean {
+    let o = 1;
+    while (this.peek(o)?.t === "nl") o++;
+    const tok = this.peek(o);
+    return !!tok && tok.t === "id" && tok.v === "for";
+  }
 
   /** a block body: attributes and nested blocks, until "}" (depth > 0) or the end. */
   body(depth: number, line: number): Value {
@@ -207,10 +214,11 @@ class Parser {
     let v: Value | null = null;
     if (t.t === "str") { this.next(); v = { k: "str", v: t.v, line: t.line }; }
     else if (t.t === "num") { this.next(); v = { k: "num", v: Number(t.v), line: t.line }; }
+    else if (this.isP(t, "-") && this.peek(1)?.t === "num") { this.next(); const num = this.next()!; v = { k: "num", v: -Number(num.v), line: t.line }; }
     else if (t.t === "id" && (t.v === "true" || t.v === "false")) { this.next(); v = { k: "bool", v: t.v === "true", line: t.line }; }
     else if (t.t === "id" && t.v === "null") { this.next(); v = { k: "null", line: t.line }; }
-    else if (this.isP(t, "[") && this.peek(1)?.v !== "for") v = this.list(depth);
-    else if (this.isP(t, "{") && this.peek(1)?.v !== "for") v = this.object(depth);
+    else if (this.isP(t, "[") && !this.startsWithFor()) v = this.list(depth);
+    else if (this.isP(t, "{") && !this.startsWithFor()) v = this.object(depth);
     else if (t.t === "id" && t.v === "jsonencode" && this.isP(this.peek(1), "(")) {
       this.next(); this.next(); this.skipNl();
       const inner = this.expr(depth + 1);
